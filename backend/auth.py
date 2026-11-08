@@ -1,7 +1,8 @@
 import logging
 import os
 import secrets
-from datetime import timedelta
+import time
+from datetime import datetime, timedelta, timezone
 
 import bcrypt
 from fastapi import Depends, HTTPException, status
@@ -86,7 +87,25 @@ def hash_password(password: str) -> str:
 
 def create_access_token(username: str) -> str:
     expire = ahora_utc() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    return jwt.encode({"sub": username, "exp": expire}, SECRET_KEY, algorithm=ALGORITHM)
+    # Cuando se emitio permite cerrar de una vez todas las sesiones abiertas (ver _sesion_vigente): «iat» va en
+    # segundos, como pide el estandar, y «emitido_ms» en milisegundos para que un token del mismo segundo en que
+    # se cerraron las sesiones no se salve.
+    ahora = time.time()
+    return jwt.encode({"sub": username, "exp": expire, "iat": int(ahora), "emitido_ms": int(ahora * 1000)},
+                      SECRET_KEY, algorithm=ALGORITHM)
+
+
+def _sesion_vigente(db: Session, payload) -> bool:
+    """False si el panel de ERPGEST cerro todas las sesiones (restablecer el acceso) despues de emitirse el token.
+
+    Sin esa marca no cambia nada; con ella, un token sin fecha de emision (de antes de esta version) ya no vale."""
+    estado = db.query(models.PanelEstado).filter(models.PanelEstado.id == 1).first()
+    if estado is None or estado.sesiones_desde is None:
+        return True
+    emitido = payload.get("emitido_ms")
+    if not isinstance(emitido, int) or isinstance(emitido, bool):
+        return False
+    return datetime.fromtimestamp(emitido / 1000, timezone.utc).replace(tzinfo=None) >= estado.sesiones_desde
 
 
 def authenticate_user(db: Session, username: str, password: str):
@@ -112,7 +131,7 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     except JWTError:
         raise credentials_exception
     user = db.query(models.Usuario).filter(models.Usuario.username == username).first()
-    if user is None or user.estado != "ACTIVO":
+    if user is None or user.estado != "ACTIVO" or not _sesion_vigente(db, payload):
         raise credentials_exception
     return user
 

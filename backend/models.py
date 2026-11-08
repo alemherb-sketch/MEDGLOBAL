@@ -403,3 +403,26 @@ class EventoAdmin(Base):
     detalle = Column(Text, default="")
     ip = Column(String(60), default="")
     creado_en = Column(DateTime, default=ahora_utc, index=True)
+
+
+class PanelEstado(Base):
+    """Lo que el panel de ERPGEST (el proveedor) le ordeno a este servidor: una sola fila, id=1.
+
+    Como EventoAdmin, NO entra en SYNCABLE_MODELS: es del servidor. Ver panel_erpgest.py.
+    """
+    __tablename__ = "panel_erpgest_estado"
+    id = Column(Integer, primary_key=True)
+    suspendido = Column(Boolean, default=False, nullable=False)
+    mensaje = Column(String(300), default="")
+    limite_usuarios = Column(Integer, default=0, nullable=False)  # 0 = sin limite
+    # Tokens emitidos antes de esto ya no valen (restablecer el acceso cierra todas las sesiones). UTC sin zona.
+    sesiones_desde = Column(DateTime, nullable=True)
+    actualizado = Column(DateTime, default=ahora_utc, onupdate=ahora_utc)
+
+
+class PanelIngreso(Base):
+    """Ultimo ingreso de cada usuario al servidor, para la actividad que ve el proveedor. No viaja a los
+    escritorios: Usuario si, y una columna nueva ahi romperia la sincronizacion con los que aun no la tienen."""
+    __tablename__ = "panel_erpgest_ingresos"
+    usuario_id = Column(String(36), primary_key=True)
+    ultimo = Column(DateTime, nullable=False, index=True)

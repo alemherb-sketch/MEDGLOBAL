@@ -39,7 +39,23 @@ export async function apiFetch(path, options = {}) {
     }
   }
   if (response.status === 403) await _redirigirSiFaltaLicencia(response);
+  if (response.status === 503) await _avisarSiSuspendido(response);
   return response;
+}
+
+export const MENSAJE_SUSPENSION_KEY = 'medglobal_suspendido';
+
+/** El proveedor puede suspender el servicio desde el panel de ERPGEST: el API
+ * responde 503 con motivo "suspendido" y el aviso que eligio. Se muestra en su
+ * propia pantalla en vez de como un error en cada una. */
+async function _avisarSiSuspendido(response) {
+  const datos = await response.clone().json().catch(() => ({}));
+  if (datos?.motivo !== 'suspendido') return false;
+  sessionStorage.setItem(MENSAJE_SUSPENSION_KEY, datos.detail || '');
+  if (!window.location.hash.startsWith('#/suspendido')) {
+    window.location.hash = '#/suspendido';
+  }
+  return true;
 }
 
 /** El backend de escritorio responde 403 con motivo "sin_licencia" cuando la
@@ -121,6 +137,10 @@ export async function login(username, password) {
   if (response.status === 403 && (await _redirigirSiFaltaLicencia(response))) {
     const datos = await response.json().catch(() => ({}));
     throw new Error(datos.detail || 'Esta PC no tiene una licencia activa.');
+  }
+  if (response.status === 503 && (await _avisarSiSuspendido(response))) {
+    const datos = await response.json().catch(() => ({}));
+    throw new Error(datos.detail || 'El servicio está suspendido.');
   }
   if (!response.ok) {
     throw new Error('Usuario o contraseña incorrectos');

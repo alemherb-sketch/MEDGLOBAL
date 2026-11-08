@@ -4,6 +4,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 from fastapi import Depends
 
 import auth
+import panel_erpgest
 import schemas
 from dependencias import SesionDB, UsuarioActual
 
@@ -19,6 +20,7 @@ def login(db: SesionDB, form_data: OAuth2PasswordRequestForm = Depends()):
             detail="Usuario o contraseña incorrectos",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    panel_erpgest.registrar_ingreso(db, usuario)  # la actividad que ve el proveedor en su panel
     return {"access_token": auth.create_access_token(usuario.username), "token_type": "bearer"}
 
 

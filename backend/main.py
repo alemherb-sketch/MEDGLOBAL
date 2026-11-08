@@ -20,6 +20,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 import licencias
 import migraciones
 import models
+import panel_erpgest
 import rutas
 from database import engine
 from routers import (
@@ -62,6 +63,12 @@ class MiddlewareLicenciaEscritorio(BaseHTTPMiddleware):
 
 
 app.add_middleware(MiddlewareLicenciaEscritorio)
+
+# --- Suspension desde el panel de ERPGEST -------------------------------------
+# Solo en el servidor con el conector configurado (ver panel_erpgest.py). Va
+# antes de CORS para quedar por dentro: el 503 sale con sus cabeceras y el
+# frontend puede leer el aviso.
+app.add_middleware(panel_erpgest.MiddlewareSuspension)
 
 
 # --- CORS -------------------------------------------------------------------
@@ -116,6 +123,7 @@ app.include_router(botiquin.router)
 app.include_router(botiquin.router_publico)
 app.include_router(reportes.router)
 app.include_router(administracion.router)
+app.include_router(panel_erpgest.router)
 
 
 # --- Frontend compilado -----------------------------------------------------
@@ -152,7 +160,7 @@ app.mount("/", ArchivosEstaticos(directory=CARPETA_STATIC, html=True), name="sta
 # generalizar a «toda ruta declarada»: /atenciones, /empresas y casi todas las
 # demas son a la vez endpoint del API y pantalla del frontend, asi que ahi el
 # 404 tiene que seguir cayendo en index.html.
-PREFIJOS_SOLO_API = ("/api", "/admin/", "/sync/", "/licencias/", "/auth/", "/media/")
+PREFIJOS_SOLO_API = ("/api", "/admin/", "/sync/", "/licencias/", "/auth/", "/media/", "/erpgest-conector/")
 
 
 @app.exception_handler(404)

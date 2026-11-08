@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 import auth
 import models
+import panel_erpgest
 import schemas
 from dependencias import AdminActual, RequiereAdmin, SesionDB
 
@@ -52,6 +53,10 @@ def crear_usuario(datos: schemas.UsuarioAdminCreate, request: Request, db: Sesio
     if db.query(models.Usuario).filter(models.Usuario.username == datos.username).first():
         raise HTTPException(status_code=400, detail="Ese nombre de usuario ya existe.")
     _validar_password(datos.password)
+    # Usuarios activos contratados con el proveedor (lo fija el panel de ERPGEST)
+    limite = panel_erpgest.error_de_limite(db, None, (datos.estado or "ACTIVO").upper() == "ACTIVO")
+    if limite:
+        raise HTTPException(status_code=409, detail=limite)
 
     usuario = models.Usuario(
         username=datos.username,
@@ -92,6 +97,9 @@ def editar_usuario(usuario_id: str, datos: schemas.UsuarioAdminUpdate, request: 
         usuario.rol = datos.rol.upper()
         cambios.append(f"rol={usuario.rol}")
     if datos.estado is not None and datos.estado.upper() != usuario.estado:
+        limite = panel_erpgest.error_de_limite(db, usuario.id, datos.estado.upper() == "ACTIVO")
+        if limite:
+            raise HTTPException(status_code=409, detail=limite)
         usuario.estado = datos.estado.upper()
         cambios.append(f"estado={usuario.estado}")
     # Vacio o ausente = no tocar la contrasena; si no, editar el nombre

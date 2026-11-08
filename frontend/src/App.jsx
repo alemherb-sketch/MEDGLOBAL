@@ -3,6 +3,7 @@ import Layout from './components/Layout';
 import RequireAuth from './components/RequireAuth';
 import RequireLicense from './components/RequireLicense';
 import ActivarLicencia from './pages/ActivarLicencia';
+import Suspendido from './pages/Suspendido';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Atenciones from './pages/Atenciones';
@@ -32,6 +33,7 @@ function App() {
     <HashRouter>
       <Routes>
         <Route path="/activar-licencia" element={<ActivarLicencia />} />
+        <Route path="/suspendido" element={<Suspendido />} />
         <Route path="/login" element={<RequireLicense><Login /></RequireLicense>} />
         <Route path="/" element={<RequireAuth><Layout /></RequireAuth>}>
           <Route index element={<Dashboard />} />
