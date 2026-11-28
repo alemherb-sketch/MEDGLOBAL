@@ -1,196 +1,272 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Plus, Edit2, Trash2, UserRoundPlus, CheckCircle2, XCircle, Stethoscope, AlertTriangle } from 'lucide-react';
 import { apiFetch, apiJson, mensajeDeError } from '../api';
-import { Search, Plus, Trash2, Edit2, X } from 'lucide-react';
+import { enRango, hayRango, RANGO_VACIO } from '../fecha';
+import { usePermisos } from '../sesion';
+import FormModal, { camposVacios, limpiarTextos } from '../components/FormModal';
+import ResumenLista, { contarPor, formatoNumero, TopLista } from '../components/ResumenLista';
+import { CampoBusqueda, FiltroFechas, PanelFiltros, Paginacion, paginar } from '../components/Filtros';
+import { EtiquetaEstado, FechaCelda, FilaVacia } from '../components/Celdas';
+
+const FORM_VACIO = { id: null, nombre: '', apellidos: '', especialidad: '', cmp: '', telefono: '', correo: '', estado: 'ACTIVO' };
+const FILTROS_VACIOS = { search: '', estado: '', especialidad: '', rango: RANGO_VACIO };
+const ETIQUETAS = {
+  nombre: 'Nombre', apellidos: 'Apellidos', especialidad: 'Especialidad', cmp: 'CMP / CEP',
+  telefono: 'Teléfono', correo: 'Correo',
+};
 
 const PersonalSalud = () => {
+  const permisos = usePermisos('personal_salud');
   const [personal, setPersonal] = useState([]);
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [formData, setFormData] = useState({
-    id: null, nombre: '', apellidos: '', especialidad: '', cmp: '', telefono: '', correo: '', estado: 'ACTIVO'
-  });
-  const [filters, setFilters] = useState({ search: '' });
+  const [cargando, setCargando] = useState(true);
+  const [filtros, setFiltros] = useState(FILTROS_VACIOS);
+  const [page, setPage] = useState(0);
+  const [form, setForm] = useState(null);
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState('');
 
-  const fetchPersonal = () => {
+  const cargar = useCallback(() => {
+    setCargando(true);
     apiJson('/personal_salud/')
-      .then(data => setPersonal(data));
-  };
-
-  useEffect(() => {
-    fetchPersonal();
+      .then(data => setPersonal(data || []))
+      .catch(() => setPersonal([]))
+      .finally(() => setCargando(false));
   }, []);
 
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    const isEditing = formData.id !== null;
-    const url = isEditing ? `/personal_salud/${formData.id}` : '/personal_salud/';
-    const method = isEditing ? 'PUT' : 'POST';
+  useEffect(() => { cargar(); }, [cargar]);
 
-    const dataToSend = { ...formData };
-    delete dataToSend.id;
+  const cambiarFiltros = (cambios) => { setFiltros(prev => ({ ...prev, ...cambios })); setPage(0); };
 
-    apiFetch(url, {
-      method,
-      body: JSON.stringify(dataToSend)
-    }).then(async res => {
-      if (!res.ok) {
-        const err = await mensajeDeError(res);
-        throw new Error(err);
-      }
-      fetchPersonal();
-      closeModal();
-    }).catch(err => {
-      alert("Error al guardar: " + err.message);
+  const especialidades = useMemo(
+    () => [...new Set(personal.map(p => (p.especialidad || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es')),
+    [personal]
+  );
+
+  const filtrados = useMemo(() => {
+    const q = filtros.search.trim().toLowerCase();
+    return personal.filter(p => {
+      if (q && !`${p.nombre} ${p.apellidos} ${p.especialidad} ${p.cmp || ''}`.toLowerCase().includes(q)) return false;
+      if (filtros.estado && (p.estado || 'ACTIVO') !== filtros.estado) return false;
+      if (filtros.especialidad && (p.especialidad || '').trim() !== filtros.especialidad) return false;
+      return enRango(p.created_at, filtros.rango);
     });
+  }, [personal, filtros]);
+
+  const resumen = useMemo(() => ({
+    total: filtrados.length,
+    activos: filtrados.filter(p => (p.estado || 'ACTIVO') === 'ACTIVO').length,
+    inactivos: filtrados.filter(p => (p.estado || 'ACTIVO') !== 'ACTIVO').length,
+    especialidades: new Set(filtrados.map(p => (p.especialidad || '').trim()).filter(Boolean)).size,
+    sinColegiatura: filtrados.filter(p => !p.cmp).length,
+    porEspecialidad: contarPor(filtrados, p => (p.especialidad || '').trim()),
+  }), [filtrados]);
+
+  const pagina = paginar(filtrados, page);
+
+  const abrir = (p = null) => {
+    setError('');
+    setForm(p ? {
+      id: p.id, nombre: p.nombre || '', apellidos: p.apellidos || '', especialidad: p.especialidad || '',
+      cmp: p.cmp || '', telefono: p.telefono || '', correo: p.correo || '', estado: p.estado || 'ACTIVO',
+    } : { ...FORM_VACIO });
   };
 
-  const handleDelete = (id) => {
-    if (window.confirm('¿Está seguro de eliminar a este personal de salud?')) {
-      apiFetch(`/personal_salud/${id}`, { method: 'DELETE' })
-        .then(() => fetchPersonal());
-    }
-  };
-
-  const openModal = (p = null) => {
-    if (p) {
-      setFormData(p);
-    } else {
-      setFormData({
-        id: null, nombre: '', apellidos: '', especialidad: '', cmp: '', telefono: '', correo: '', estado: 'ACTIVO'
+  const guardar = async () => {
+    const datos = limpiarTextos(form);
+    const faltan = camposVacios(datos, ETIQUETAS);
+    if (faltan) { setError(faltan); return; }
+    const { id, ...cuerpo } = datos;
+    setGuardando(true);
+    setError('');
+    try {
+      const res = await apiFetch(id ? `/personal_salud/${id}` : '/personal_salud/', {
+        method: id ? 'PUT' : 'POST',
+        body: JSON.stringify(cuerpo),
       });
+      if (!res.ok) throw new Error(await mensajeDeError(res));
+      setForm(null);
+      cargar();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setGuardando(false);
     }
-    setIsModalOpen(true);
   };
 
-  const closeModal = () => setIsModalOpen(false);
+  const eliminar = async (p) => {
+    if (!window.confirm(`¿Eliminar a ${p.nombre} ${p.apellidos} del personal de salud?`)) return;
+    const res = await apiFetch(`/personal_salud/${p.id}`, { method: 'DELETE' });
+    if (!res.ok) { alert(await mensajeDeError(res)); return; }
+    cargar();
+  };
 
-  const filteredPersonal = personal.filter(p => {
-    return ((p.nombre||'') + ' ' + (p.apellidos||'') + ' ' + (p.especialidad||'') + ' ' + (p.cmp||''))
-      .toLowerCase().includes(filters.search.toLowerCase());
-  });
+  const hayFiltros = Boolean(filtros.search || filtros.estado || filtros.especialidad || hayRango(filtros.rango));
+  const conAcciones = permisos.editar || permisos.eliminar;
 
   return (
     <div>
-      <div className="flex justify-between items-center mb-4">
-        <h1>Personal de Salud Externo</h1>
-        <button className="btn btn-primary" onClick={() => openModal()}>
-          <Plus size={18} style={{marginRight: '8px'}} /> Agregar Personal
-        </button>
-      </div>
-      
-      <div className="glass-panel">
-        <div className="filter-bar">
-          <div className="form-group mb-0" style={{flex: 1}}>
-            <div style={{position: 'relative'}}>
-              <Search size={18} style={{position: 'absolute', top: '14px', left: '14px', color: 'var(--text-muted)'}} />
-              <input 
-                className="form-control search-input" 
-                style={{paddingLeft: '40px'}}
-                placeholder="Buscar por nombre, especialidad o CMP..." 
-                value={filters.search} 
-                onChange={e => setFilters({...filters, search: e.target.value})} 
-              />
-            </div>
-          </div>
+      <div className="page-header">
+        <div>
+          <h1>Personal de Salud</h1>
+          <p>Médicos, enfermeras y personal que firma atenciones e inspecciones</p>
         </div>
+        <div className="page-header-acciones">
+          {permisos.crear && (
+            <button type="button" className="btn btn-primary" onClick={() => abrir()}>
+              <Plus size={18} /> Agregar personal
+            </button>
+          )}
+        </div>
+      </div>
 
+      <ResumenLista
+        id="personal-salud"
+        titulo="Dashboard de personal de salud"
+        items={[
+          { etiqueta: 'Personal', valor: formatoNumero(resumen.total), icono: UserRoundPlus },
+          { etiqueta: 'Activos', valor: formatoNumero(resumen.activos), icono: CheckCircle2, tono: 'exito' },
+          { etiqueta: 'Inactivos', valor: formatoNumero(resumen.inactivos), icono: XCircle, tono: resumen.inactivos ? 'peligro' : 'neutro' },
+          { etiqueta: 'Especialidades', valor: formatoNumero(resumen.especialidades), icono: Stethoscope, tono: 'violeta' },
+          {
+            etiqueta: 'Sin CMP / CEP', valor: formatoNumero(resumen.sinColegiatura), icono: AlertTriangle,
+            tono: resumen.sinColegiatura ? 'alerta' : 'exito',
+          },
+        ]}
+      >
+        <TopLista titulo="Personal por especialidad" datos={resumen.porEspecialidad} />
+      </ResumenLista>
+
+      <PanelFiltros
+        total={`${filtrados.length} de ${personal.length}`}
+        hayFiltros={hayFiltros}
+        onLimpiar={() => { setFiltros(FILTROS_VACIOS); setPage(0); }}
+      >
+        <CampoBusqueda valor={filtros.search} placeholder="Nombre, especialidad o CMP..." onChange={search => cambiarFiltros({ search })} />
+        <div className="form-group filtro-campo">
+          <label className="form-label">Especialidad</label>
+          <select className="form-control" value={filtros.especialidad} onChange={e => cambiarFiltros({ especialidad: e.target.value })}>
+            <option value="">Todas</option>
+            {especialidades.map(e => <option key={e} value={e}>{e}</option>)}
+          </select>
+        </div>
+        <div className="form-group filtro-campo">
+          <label className="form-label">Estado</label>
+          <select className="form-control" value={filtros.estado} onChange={e => cambiarFiltros({ estado: e.target.value })}>
+            <option value="">Todos</option>
+            <option value="ACTIVO">Activo</option>
+            <option value="INACTIVO">Inactivo</option>
+          </select>
+        </div>
+        <FiltroFechas etiqueta="Fecha de registro" valor={filtros.rango} onChange={rango => cambiarFiltros({ rango })} />
+      </PanelFiltros>
+
+      <div className="glass-panel panel-tabla">
         <div className="table-container">
           <table className="table">
             <thead>
               <tr>
-                <th>Nombres y Apellidos</th>
+                <th>Nombres y apellidos</th>
                 <th>Especialidad</th>
                 <th>CMP / CEP</th>
                 <th>Contacto</th>
                 <th>Estado</th>
-                <th style={{textAlign: 'right'}}>Acciones</th>
+                <th>Registro</th>
+                {conAcciones && <th className="col-acciones">Acciones</th>}
               </tr>
             </thead>
             <tbody>
-              {filteredPersonal.map(p => (
+              {(cargando || pagina.filas.length === 0) && (
+                <FilaVacia columnas={conAcciones ? 7 : 6} cargando={cargando} texto="No se encontró personal de salud." />
+              )}
+              {pagina.filas.map(p => (
                 <tr key={p.id}>
-                  <td style={{fontWeight: '500'}}>{p.nombre} {p.apellidos}</td>
+                  <td className="col-texto" style={{ fontWeight: 500 }}>{p.nombre} {p.apellidos}</td>
                   <td>{p.especialidad}</td>
-                  <td>{p.cmp || '-'}</td>
-                  <td>
-                    <div style={{fontSize: '0.85rem'}}>{p.telefono || '-'}</div>
-                    <div style={{fontSize: '0.85rem', color: 'var(--text-muted)'}}>{p.correo || '-'}</div>
+                  <td className="nowrap">{p.cmp || <span className="text-muted">—</span>}</td>
+                  <td className="col-texto">
+                    {p.telefono || <span className="text-muted">Sin teléfono</span>}
+                    <span className="celda-secundaria">{p.correo || 'Sin correo'}</span>
                   </td>
-                  <td>
-                    <span style={{
-                      padding: '4px 8px', borderRadius: '4px', fontSize: '0.85rem', fontWeight: 'bold',
-                      background: p.estado === 'ACTIVO' ? 'rgba(16, 185, 129, 0.2)' : 'rgba(239, 68, 68, 0.2)',
-                      color: p.estado === 'ACTIVO' ? 'var(--success-color)' : 'var(--danger-color)'
-                    }}>
-                      {p.estado}
-                    </span>
-                  </td>
-                  <td style={{textAlign: 'right', whiteSpace: 'nowrap'}}>
-                    <button className="action-btn edit" onClick={() => openModal(p)}><Edit2 size={18} /></button>
-                    <button className="action-btn delete" onClick={() => handleDelete(p.id)}><Trash2 size={18} /></button>
-                  </td>
+                  <td><EtiquetaEstado estado={p.estado} /></td>
+                  <td className="col-fecha"><FechaCelda valor={p.created_at} sinHora /></td>
+                  {conAcciones && (
+                    <td className="col-acciones">
+                      <div className="acciones-fila">
+                        {permisos.editar && <button type="button" className="action-btn edit" title="Editar" onClick={() => abrir(p)}><Edit2 size={16} /></button>}
+                        {permisos.eliminar && <button type="button" className="action-btn delete" title="Eliminar" onClick={() => eliminar(p)}><Trash2 size={16} /></button>}
+                      </div>
+                    </td>
+                  )}
                 </tr>
               ))}
-              {filteredPersonal.length === 0 && (
-                <tr>
-                  <td colSpan="6" className="text-center text-muted py-4">No se encontraron registros</td>
-                </tr>
-              )}
             </tbody>
           </table>
         </div>
+        <Paginacion pagina={pagina.pagina} totalPaginas={pagina.totalPaginas} onCambiar={setPage} total={filtrados.length} unidad="registros" />
       </div>
 
-      {isModalOpen && (
-        <div className="modal-overlay">
-          <div className="modal-content">
-            <div className="modal-header">
-              <h3>{formData.id ? 'Editar Personal de Salud' : 'Nuevo Personal de Salud'}</h3>
-              <button className="close-btn" onClick={closeModal}><X size={24} /></button>
+      {form && (
+        <FormModal
+          titulo={form.id ? 'Editar personal de salud' : 'Nuevo personal de salud'}
+          onCerrar={() => !guardando && setForm(null)}
+          onSubmit={guardar}
+          guardando={guardando}
+          error={error}
+        >
+          <div className="form-grid">
+            <div className="form-group">
+              <label className="form-label">Nombre</label>
+              <input required maxLength={100} className="form-control" value={form.nombre} onChange={e => setForm({ ...form, nombre: e.target.value })} />
             </div>
-            <div className="modal-body">
-              <form onSubmit={handleSubmit}>
-                <div className="grid grid-cols-2">
-                  <div className="form-group">
-                    <label className="form-label">Nombre</label>
-                    <input required className="form-control" value={formData.nombre} onChange={e => setFormData({...formData, nombre: e.target.value})} />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Apellidos</label>
-                    <input required className="form-control" value={formData.apellidos} onChange={e => setFormData({...formData, apellidos: e.target.value})} />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Especialidad</label>
-                    <input required className="form-control" placeholder="Ej. Traumatología" value={formData.especialidad} onChange={e => setFormData({...formData, especialidad: e.target.value})} />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Colegio Médico (CMP/CEP)</label>
-                    <input className="form-control" value={formData.cmp} onChange={e => setFormData({...formData, cmp: e.target.value})} />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Teléfono</label>
-                    <input className="form-control" value={formData.telefono} onChange={e => setFormData({...formData, telefono: e.target.value})} />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Estado</label>
-                    <select className="form-control" value={formData.estado} onChange={e => setFormData({...formData, estado: e.target.value})}>
-                      <option value="ACTIVO">Activo</option>
-                      <option value="INACTIVO">Inactivo</option>
-                    </select>
-                  </div>
-                  <div className="form-group" style={{gridColumn: 'span 2'}}>
-                    <label className="form-label">Correo electrónico</label>
-                    <input type="email" className="form-control" value={formData.correo} onChange={e => setFormData({...formData, correo: e.target.value})} />
-                  </div>
-                </div>
-
-                <div style={{display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '24px'}}>
-                  <button type="button" className="btn btn-secondary" onClick={closeModal}>Cancelar</button>
-                  <button type="submit" className="btn btn-primary">Guardar</button>
-                </div>
-              </form>
+            <div className="form-group">
+              <label className="form-label">Apellidos</label>
+              <input required maxLength={150} className="form-control" value={form.apellidos} onChange={e => setForm({ ...form, apellidos: e.target.value })} />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Especialidad</label>
+              <input
+                required
+                maxLength={100}
+                list="especialidades-existentes"
+                className="form-control"
+                placeholder="Ej. Medicina ocupacional"
+                value={form.especialidad}
+                onChange={e => setForm({ ...form, especialidad: e.target.value })}
+              />
+              <datalist id="especialidades-existentes">
+                {especialidades.map(e => <option key={e} value={e} />)}
+              </datalist>
+            </div>
+            <div className="form-group">
+              <label className="form-label">Colegiatura (CMP / CEP)</label>
+              <input required maxLength={50} className="form-control" value={form.cmp} onChange={e => setForm({ ...form, cmp: e.target.value })} />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Teléfono</label>
+              <input
+                required
+                type="tel"
+                maxLength={50}
+                pattern="[0-9+()\-\s]{6,}"
+                title="Solo números, espacios, +, - y paréntesis (mínimo 6)"
+                className="form-control"
+                value={form.telefono}
+                onChange={e => setForm({ ...form, telefono: e.target.value })}
+              />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Estado</label>
+              <select required className="form-control" value={form.estado} onChange={e => setForm({ ...form, estado: e.target.value })}>
+                <option value="ACTIVO">Activo</option>
+                <option value="INACTIVO">Inactivo</option>
+              </select>
+            </div>
+            <div className="form-group span-todo">
+              <label className="form-label">Correo electrónico</label>
+              <input required type="email" maxLength={150} className="form-control" value={form.correo} onChange={e => setForm({ ...form, correo: e.target.value })} />
             </div>
           </div>
-        </div>
+        </FormModal>
       )}
     </div>
   );

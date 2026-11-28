@@ -26,4 +26,7 @@ def login(db: SesionDB, form_data: OAuth2PasswordRequestForm = Depends()):
 
 @router.get("/me", response_model=schemas.Usuario)
 def usuario_en_sesion(current_user: UsuarioActual):
-    return current_user
+    """Quien esta en sesion y que puede hacer: el frontend arma el menu con esto."""
+    from routers.administracion import salida_usuario
+
+    return salida_usuario(current_user)

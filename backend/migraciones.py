@@ -49,8 +49,9 @@ COLUMNAS_POR_TABLA = {
     ],
     "kardex": [
         "lote VARCHAR(50)", "fecha_vencimiento VARCHAR(20)", "observacion TEXT",
-        "usuario VARCHAR(50)", "atencion_id VARCHAR(36)",
+        "usuario VARCHAR(50)", "atencion_id VARCHAR(36)", "inspeccion_id VARCHAR(36)",
     ],
+    "usuarios": ["permisos TEXT"],
     "botiquines": [
         "codigo VARCHAR(50)", "fecha_creacion TIMESTAMP", "tipo_botiquin_id VARCHAR(36)",
         "mapa_url VARCHAR(500)", "vehiculo VARCHAR(200)", "marca VARCHAR(100)",
@@ -58,6 +59,7 @@ COLUMNAS_POR_TABLA = {
     ],
     "botiquin_inspeccion_insumos": [
         "estado VARCHAR(50) DEFAULT 'BUENO'", "reposicion VARCHAR(10) DEFAULT 'NO'",
+        "cantidad_repuesta INTEGER DEFAULT 0",
     ],
     "botiquin_inspecciones": ["imagenes TEXT", "codigo VARCHAR(20)"],
 }

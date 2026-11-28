@@ -15,7 +15,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import joinedload, selectinload
 
 import models
-from dependencias import RequiereSesion, SesionDB
+from dependencias import Permiso, RequiereSesion, SesionDB
 
 router = APIRouter(dependencies=[RequiereSesion])
 
@@ -125,7 +125,7 @@ def _atenciones_con_relaciones(db, desde, hasta, filtros_extra=None):
 STOCK_BAJO = 10
 
 
-@router.get("/dashboard/kpis", tags=["dashboard"])
+@router.get("/dashboard/kpis", tags=["dashboard"], dependencies=[Permiso("dashboard", "ver")])
 def indicadores(db: SesionDB, fecha_inicio: str = None, fecha_fin: str = None):
     """Cifras de las tarjetas del dashboard.
 
@@ -153,7 +153,7 @@ def indicadores(db: SesionDB, fecha_inicio: str = None, fecha_fin: str = None):
     }
 
 
-@router.get("/dashboard/stats", tags=["dashboard"])
+@router.get("/dashboard/stats", tags=["dashboard"], dependencies=[Permiso("dashboard", "ver")])
 def estadisticas(db: SesionDB, fecha_inicio: str = None, fecha_fin: str = None):
     def por_fecha(consulta):
         return _filtrar_por_fecha(consulta, models.Atencion.fecha, fecha_inicio, fecha_fin)
@@ -255,7 +255,7 @@ def estadisticas(db: SesionDB, fecha_inicio: str = None, fecha_fin: str = None):
     }
 
 
-@router.get("/dashboard/reporte-sistemas", tags=["dashboard"])
+@router.get("/dashboard/reporte-sistemas", tags=["dashboard"], dependencies=[Permiso("dashboard", "ver")])
 def reporte_sistemas(
     db: SesionDB,
     fecha_inicio: str = None,
@@ -449,7 +449,7 @@ DETALLES = {
 }
 
 
-@router.get("/dashboard/report/{report_type}", tags=["dashboard"])
+@router.get("/dashboard/report/{report_type}", tags=["dashboard"], dependencies=[Permiso("dashboard", "ver")])
 def detalle_de_reporte(report_type: str, db: SesionDB, fecha_inicio: str = None, fecha_fin: str = None):
     generar = DETALLES.get(report_type)
     return generar(db, fecha_inicio, fecha_fin) if generar else []
@@ -457,7 +457,7 @@ def detalle_de_reporte(report_type: str, db: SesionDB, fecha_inicio: str = None,
 
 # --- Reportes de consumo ----------------------------------------------------
 
-@router.get("/reportes/consumo-medicamentos", tags=["reportes"])
+@router.get("/reportes/consumo-medicamentos", tags=["reportes"], dependencies=[Permiso("consumo", "ver")])
 def consumo_medicamentos(
     db: SesionDB,
     fecha_inicio: str = None,
@@ -512,7 +512,7 @@ def consumo_medicamentos(
     }
 
 
-@router.get("/reportes/consumo-insumos-botiquin", tags=["reportes"])
+@router.get("/reportes/consumo-insumos-botiquin", tags=["reportes"], dependencies=[Permiso("inspecciones", "ver")])
 def consumo_insumos_botiquin(
     db: SesionDB,
     fecha_inicio: Optional[str] = None,

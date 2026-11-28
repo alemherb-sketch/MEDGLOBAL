@@ -62,6 +62,14 @@ class Usuario(MarcasDeSincronizacion, Base):
     rol = Column(String(50), default="ESTANDAR")  # ADMIN, ESTANDAR
     estado = Column(String(20), default="ACTIVO")
     creado_en = Column(DateTime, default=ahora_utc)
+    # JSON {modulo: [acciones]} de una cuenta ESTANDAR. NULL = cuenta anterior a
+    # los permisos, que conserva el acceso que ya tenia. Ver permisos.py.
+    #
+    # Viaja con el usuario a los escritorios a proposito, para que la misma
+    # cuenta tenga los mismos permisos en la web y en el instalable. Un
+    # escritorio viejo sin esta columna no se rompe: al aplicar una fila la
+    # sincronizacion recorre SUS columnas e ignora las que no conoce.
+    permisos = Column(Text, nullable=True)
 
 
 class Empresa(MarcasDeAuditoria, Base):
@@ -243,6 +251,9 @@ class Kardex(MarcasDeAuditoria, Base):
     # llegan las atenciones.
     usuario = Column(String(50), nullable=True)
     atencion_id = Column(String(36), nullable=True, index=True)
+    # Igual que atencion_id, pero para las reposiciones hechas durante una
+    # inspeccion de botiquin: cada salida apunta a la inspeccion que la origino.
+    inspeccion_id = Column(String(36), nullable=True, index=True)
 
     medicamento = relationship("Medicamento")
 
@@ -381,6 +392,10 @@ class BotiquinInspeccionInsumo(Base):
     cantidad = Column(Integer, default=1)
     estado = Column(String(50), default="BUENO")  # BUENO, REGULAR, MALO, VENCIDO, FALTANTE
     reposicion = Column(String(10), default="NO")  # SI | NO
+    # Unidades que salieron del almacen para reponer este insumo. Es lo que mueve
+    # el stock (ver routers/botiquin.py): al crear la inspeccion se descuenta, al
+    # editarla se mueve solo la diferencia y al eliminarla se devuelve.
+    cantidad_repuesta = Column(Integer, default=0)
 
     medicamento = relationship("Medicamento")
 

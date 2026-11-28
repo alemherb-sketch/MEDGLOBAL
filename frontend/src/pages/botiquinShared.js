@@ -1,4 +1,5 @@
 import { createElement } from 'react';
+import { enRango, parseFechaUtc, rangoDePeriodo } from '../fecha';
 
 /** Constantes y utilidades compartidas de Botiquín / Inspección */
 
@@ -136,9 +137,17 @@ export const estadoBadgeStyle = (activo) => ({
   color: activo ? 'var(--success-color)' : 'var(--danger-color)',
 });
 
+/** Regla del negocio: cada botiquín activo se inspecciona una vez al mes.
+ *  «Al día» = su última inspección cae en el mes calendario en curso. */
+export function inspeccionadoEsteMes(botiquin) {
+  return Boolean(botiquin?.ultima_inspeccion) && enRango(botiquin.ultima_inspeccion, rangoDePeriodo('mes'));
+}
+
 export function FechaCorta({ value, empty = 'Sin inspección' }) {
-  if (!value) return createElement('span', { style: { opacity: 0.55 } }, empty);
-  const d = new Date(value);
+  // parseFechaUtc y no new Date: la base guarda UTC y una fecha sin zona se
+  // leia como hora local (5 horas corrida en Peru).
+  const d = parseFechaUtc(value);
+  if (!d) return createElement('span', { style: { opacity: 0.55 } }, empty);
   return createElement(
     'span',
     { className: 'insp-fecha' },

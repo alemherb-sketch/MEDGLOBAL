@@ -50,6 +50,7 @@ def registrar_movimiento(
     observacion=None,
     usuario=None,
     atencion_id=None,
+    inspeccion_id=None,
 ) -> "models.Kardex":
     """Aplica un movimiento al stock y deja su fila de kardex.
 
@@ -81,6 +82,7 @@ def registrar_movimiento(
         observacion=observacion,
         usuario=usuario,
         atencion_id=atencion_id,
+        inspeccion_id=inspeccion_id,
     )
     db.add(fila)
     return fila

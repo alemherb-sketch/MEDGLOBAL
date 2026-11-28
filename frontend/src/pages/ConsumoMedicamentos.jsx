@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import DatePicker from 'react-datepicker';
-import 'react-datepicker/dist/react-datepicker.css';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Select from 'react-select';
-import { Download, Filter, Printer, Search } from 'lucide-react';
+import { Download, Printer, Pill, Package, CalendarDays, Coins, Receipt } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { apiJson } from '../api';
+import { hayRango, rangoDePeriodo, textoRango } from '../fecha';
+import ResumenLista, { formatoNumero, formatoSoles, TopLista } from '../components/ResumenLista';
+import { CampoBusqueda, FiltroFechas, PanelFiltros } from '../components/Filtros';
 import { selectPortalProps, selectStyles } from './botiquinShared';
 
 /** «2026-07-31» → «31/07»: con muchos dias en el rango el encabezado completo
@@ -14,321 +15,239 @@ const fechaCorta = (iso) => {
   return partes.length === 3 ? `${partes[2]}/${partes[1]}` : iso;
 };
 
+const REPORTE_VACIO = { rango_fechas: [], medicamentos: [], totales: { sub_total: 0, igv: 0, total: 0 } };
+// Se abre con el mes en curso ya calculado, en vez de una tabla vacia que
+// pedia apretar «Buscar».
+const filtrosIniciales = () => ({ search: '', empresa_id: '', obra: '', rango: rangoDePeriodo('mes') });
+
 const ConsumoMedicamentos = () => {
   const [empresas, setEmpresas] = useState([]);
   const [obras, setObras] = useState([]);
-  const [filtros, setFiltros] = useState({
-    search: '',
-    empresa_id: '',
-    obra: '',
-    fecha_inicio: null,
-    fecha_fin: null
-  });
-  
-  const [reporte, setReporte] = useState({
-    rango_fechas: [],
-    medicamentos: [],
-    totales: { sub_total: 0, igv: 0, total: 0 }
-  });
-  
-  const [isLoading, setIsLoading] = useState(false);
+  const [filtros, setFiltros] = useState(filtrosIniciales);
+  const [reporte, setReporte] = useState(REPORTE_VACIO);
+  const [cargando, setCargando] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    apiJson('/empresas/').then(setEmpresas).catch(() => setEmpresas([]));
+    apiJson('/obras/').then(data => setObras(Array.isArray(data) ? data : [])).catch(() => setObras([]));
+  }, []);
 
   const empresaOptions = useMemo(
     () => empresas.map(e => ({ value: String(e.id), label: `${e.nombre}${e.ruc ? ` (${e.ruc})` : ''}` })),
     [empresas]
   );
 
-  const medicamentosFiltrados = useMemo(() => {
-    const q = (filtros.search || '').trim().toLowerCase();
-    if (!q) return reporte.medicamentos;
-    return reporte.medicamentos.filter(m => (
-      `${m.codigo || ''} ${m.nombre || ''} ${m.presentacion || ''}`.toLowerCase().includes(q)
-    ));
-  }, [reporte.medicamentos, filtros.search]);
-
-  useEffect(() => {
-    apiJson('/empresas/')
-      .then(data => setEmpresas(data))
-      .catch(err => console.error("Error fetching empresas:", err));
-
-    apiJson('/obras/')
-      .then(data => setObras(Array.isArray(data) ? data : []))
-      .catch(err => console.error("Error fetching obras:", err));
-  }, []);
-
-  const handleSearch = async () => {
-    setIsLoading(true);
+  // El reporte del servidor filtra por dia AAAA-MM-DD: se le pasa el rango tal cual.
+  const consultar = useCallback(async () => {
+    setCargando(true);
+    setError('');
     try {
       const params = new URLSearchParams();
       if (filtros.empresa_id) params.append('empresa_id', filtros.empresa_id);
       if (filtros.obra) params.append('obra', filtros.obra);
-      if (filtros.fecha_inicio) params.append('fecha_inicio', filtros.fecha_inicio.toISOString().split('T')[0]);
-      if (filtros.fecha_fin) params.append('fecha_fin', filtros.fecha_fin.toISOString().split('T')[0]);
-      
-      const data = await apiJson(`/reportes/consumo-medicamentos?${params.toString()}`);
-      setReporte(data);
+      if (filtros.rango.desde) params.append('fecha_inicio', filtros.rango.desde);
+      if (filtros.rango.hasta) params.append('fecha_fin', filtros.rango.hasta);
+      setReporte(await apiJson(`/reportes/consumo-medicamentos?${params.toString()}`) || REPORTE_VACIO);
     } catch (err) {
-      console.error("Error fetching report:", err);
+      setError(err.message);
+      setReporte(REPORTE_VACIO);
     } finally {
-      setIsLoading(false);
+      setCargando(false);
     }
-  };
+  }, [filtros.empresa_id, filtros.obra, filtros.rango]);
 
-  const handlePrint = () => {
-    window.print();
-  };
+  useEffect(() => { consultar(); }, [consultar]);
 
-  const handleExportExcel = () => {
+  const medicamentosFiltrados = useMemo(() => {
+    const q = filtros.search.trim().toLowerCase();
+    if (!q) return reporte.medicamentos;
+    return reporte.medicamentos.filter(m => `${m.codigo || ''} ${m.nombre || ''} ${m.presentacion || ''}`.toLowerCase().includes(q));
+  }, [reporte.medicamentos, filtros.search]);
+
+  const resumen = useMemo(() => {
+    const unidades = reporte.medicamentos.reduce((s, m) => s + (m.sub_total_cantidad || 0), 0);
+    const porUnidades = reporte.medicamentos.map(m => ({ nombre: m.nombre, valor: m.sub_total_cantidad || 0 })).sort((a, b) => b.valor - a.valor);
+    const porGasto = reporte.medicamentos.map(m => ({ nombre: m.nombre, valor: m.total_soles || 0 })).sort((a, b) => b.valor - a.valor);
+    return { unidades, productos: reporte.medicamentos.length, dias: reporte.rango_fechas.length, porUnidades, porGasto };
+  }, [reporte]);
+
+  const empresaNombre = empresas.find(e => String(e.id) === filtros.empresa_id)?.nombre || 'Todas las empresas';
+  const obraNombre = filtros.obra || 'Todas las obras';
+
+  const exportarExcel = () => {
     if (!reporte.medicamentos.length) return;
-    
-    const empresaSeleccionada = empresas.find(e => e.id.toString() === filtros.empresa_id);
-    const empresaName = empresaSeleccionada ? empresaSeleccionada.nombre : 'Todas las Empresas';
-    const obraName = filtros.obra || 'Todas las obras';
-    
-    const fInicio = filtros.fecha_inicio ? filtros.fecha_inicio.toLocaleDateString() : '';
-    const fFin = filtros.fecha_fin ? filtros.fecha_fin.toLocaleDateString() : '';
-    const dateRangeText = (fInicio && fFin) ? `${fInicio} al ${fFin}` : 'Todas las fechas';
-    
     const aoa = [
       ['Reporte de Consumo de Medicamentos'],
-      ['Empresa: ' + empresaName],
-      ['Obra: ' + obraName],
-      ['Fechas: ' + dateRangeText],
+      ['Empresa: ' + empresaNombre],
+      ['Obra: ' + obraNombre],
+      ['Fechas: ' + textoRango(filtros.rango)],
       [],
-      ['Código', 'Medicamento', 'Presentación', ...reporte.rango_fechas, 'Sub Total (Cant)', 'Precio UND', 'Total (Soles)']
+      ['Código', 'Medicamento', 'Presentación', ...reporte.rango_fechas, 'Sub Total (Cant)', 'Precio UND', 'Total (Soles)'],
     ];
-
     reporte.medicamentos.forEach(med => {
-      const row = [med.codigo, med.nombre, med.presentacion];
-      reporte.rango_fechas.forEach(fecha => {
-        row.push(med.consumos[fecha] || 0);
-      });
-      row.push(med.sub_total_cantidad, med.precio_und, med.total_soles);
-      aoa.push(row);
+      aoa.push([
+        med.codigo, med.nombre, med.presentacion,
+        ...reporte.rango_fechas.map(f => med.consumos[f] || 0),
+        med.sub_total_cantidad, med.precio_und, med.total_soles,
+      ]);
     });
-
-    aoa.push([]); // Empty row before totals
-
-    const makeTotalRow = (labelC, labelF, valG) => {
-      const row = new Array(3 + reporte.rango_fechas.length + 3).fill('');
-      if (labelC) row[2] = labelC;
-      row[3 + reporte.rango_fechas.length + 1] = labelF;
-      row[3 + reporte.rango_fechas.length + 2] = valG;
-      return row;
+    aoa.push([]);
+    const fila = (etiqueta, valor) => {
+      const r = new Array(3 + reporte.rango_fechas.length + 3).fill('');
+      r[3 + reporte.rango_fechas.length + 1] = etiqueta;
+      r[3 + reporte.rango_fechas.length + 2] = valor;
+      return r;
     };
-
-    aoa.push(makeTotalRow('TOTALES', 'SUB TOTAL', reporte.totales.sub_total));
-    aoa.push(makeTotalRow('', 'IGV (18%)', reporte.totales.igv));
-    aoa.push(makeTotalRow('', 'TOTAL GENERAL', reporte.totales.total));
-
-    const worksheet = XLSX.utils.aoa_to_sheet(aoa);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "Consumo Medicamentos");
-    XLSX.writeFile(workbook, "Reporte_Consumo_Medicamentos.xlsx");
+    aoa.push(fila('SUB TOTAL', reporte.totales.sub_total), fila('IGV (18%)', reporte.totales.igv), fila('TOTAL GENERAL', reporte.totales.total));
+    const libro = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(libro, XLSX.utils.aoa_to_sheet(aoa), 'Consumo Medicamentos');
+    XLSX.writeFile(libro, 'Reporte_Consumo_Medicamentos.xlsx');
   };
 
+  const hayFiltros = Boolean(filtros.search || filtros.empresa_id || filtros.obra || hayRango(filtros.rango));
+
   return (
-    <div className="page-container" style={{ padding: '24px' }}>
-      <div className="dash-header no-print" style={{ marginBottom: '24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+    <div className="consumo-page">
+      <div className="page-header no-print">
         <div>
-          <h2 style={{ fontSize: '1.8rem', fontWeight: 'bold', color: 'var(--primary-color)', margin: 0 }}>Consumo Medicamentos</h2>
-          <p style={{ color: 'var(--text-muted)', margin: '4px 0 0 0' }}>Reporte de medicamentos consumidos por empresa</p>
+          <h1>Consumo de Medicamentos</h1>
+          <p>Farmacia · lo dispensado en atenciones por empresa y obra, con su costo</p>
         </div>
-        <div style={{ display: 'flex', gap: '12px' }}>
-          <button className="btn btn-secondary" onClick={handleExportExcel} disabled={!reporte.medicamentos.length} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div className="page-header-acciones">
+          <button type="button" className="btn btn-secondary" onClick={exportarExcel} disabled={!reporte.medicamentos.length}>
             <Download size={18} /> Exportar Excel
           </button>
-          <button className="btn btn-primary" onClick={handlePrint} disabled={!reporte.medicamentos.length} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <button type="button" className="btn btn-primary" onClick={() => window.print()} disabled={!reporte.medicamentos.length}>
             <Printer size={18} /> Imprimir
           </button>
         </div>
       </div>
 
-      {/* Filters */}
-      <div className="glass-panel mb-4 no-print" style={{ padding: 16, overflow: 'visible' }}>
-        <div className="flex items-center mb-3" style={{ gap: 8 }}>
-          <Filter size={18} />
-          <strong>Filtros avanzados</strong>
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 12, alignItems: 'end' }}>
-          <div className="form-group" style={{ margin: 0 }}>
-            <label className="form-label">Buscar</label>
-            <div style={{ position: 'relative' }}>
-              <Search size={16} style={{ position: 'absolute', left: 10, top: 12, opacity: 0.5 }} />
-              <input
-                className="form-control"
-                style={{ paddingLeft: 32 }}
-                placeholder="Código, medicamento..."
-                value={filtros.search}
-                onChange={e => setFiltros({ ...filtros, search: e.target.value })}
-              />
-            </div>
-          </div>
-          <div className="form-group" style={{ margin: 0 }}>
-            <label className="form-label">Empresa</label>
-            <Select
-              styles={selectStyles}
-              {...selectPortalProps}
-              options={empresaOptions}
-              isClearable
-              placeholder="Buscar empresa..."
-              value={empresaOptions.find(o => o.value === String(filtros.empresa_id || '')) || null}
-              onChange={opt => setFiltros({ ...filtros, empresa_id: opt ? opt.value : '' })}
-              noOptionsMessage={() => 'Sin resultados'}
-            />
-          </div>
-          <div className="form-group" style={{ margin: 0 }}>
-            <label className="form-label">Obra</label>
-            <select
-              className="form-control"
-              value={filtros.obra}
-              onChange={e => setFiltros({ ...filtros, obra: e.target.value })}
-            >
-              <option value="">Todas</option>
-              {obras.map(o => {
-                const nombre = typeof o === 'string' ? o : o.nombre;
-                const key = typeof o === 'string' ? o : o.id;
-                return <option key={key} value={nombre}>{nombre}</option>;
-              })}
-            </select>
-          </div>
-          <div className="form-group" style={{ margin: 0 }}>
-            <label className="form-label">Desde</label>
-            <DatePicker
-              selected={filtros.fecha_inicio}
-              onChange={date => setFiltros({ ...filtros, fecha_inicio: date })}
-              selectsStart
-              startDate={filtros.fecha_inicio}
-              endDate={filtros.fecha_fin}
-              dateFormat="dd/MM/yyyy"
-              placeholderText="Desde..."
-              className="form-control"
-              isClearable
-              portalId="datepicker-portal"
-              wrapperClassName="date-picker-wrapper"
-            />
-          </div>
-          <div className="form-group" style={{ margin: 0 }}>
-            <label className="form-label">Hasta</label>
-            <DatePicker
-              selected={filtros.fecha_fin}
-              onChange={date => setFiltros({ ...filtros, fecha_fin: date })}
-              selectsEnd
-              startDate={filtros.fecha_inicio}
-              endDate={filtros.fecha_fin}
-              minDate={filtros.fecha_inicio}
-              dateFormat="dd/MM/yyyy"
-              placeholderText="Hasta..."
-              className="form-control"
-              isClearable
-              portalId="datepicker-portal"
-              wrapperClassName="date-picker-wrapper"
-            />
-          </div>
-          <div className="form-group" style={{ margin: 0 }}>
-            <button className="btn btn-primary" onClick={handleSearch} disabled={isLoading} style={{ height: 42, width: '100%' }}>
-              <Search size={18} /> {isLoading ? 'Buscando...' : 'Buscar'}
-            </button>
-          </div>
-        </div>
-      </div>
+      <ResumenLista
+        id="consumo"
+        titulo="Dashboard de consumo"
+        items={[
+          { etiqueta: 'Productos consumidos', valor: formatoNumero(resumen.productos), icono: Pill },
+          { etiqueta: 'Unidades dispensadas', valor: formatoNumero(resumen.unidades), icono: Package, tono: 'violeta' },
+          { etiqueta: 'Días con consumo', valor: formatoNumero(resumen.dias), icono: CalendarDays, tono: 'neutro' },
+          { etiqueta: 'Sub total', valor: formatoSoles(reporte.totales.sub_total), icono: Receipt, tono: 'neutro' },
+          { etiqueta: 'IGV (18%)', valor: formatoSoles(reporte.totales.igv), icono: Receipt, tono: 'alerta' },
+          { etiqueta: 'Total general', valor: formatoSoles(reporte.totales.total), icono: Coins, tono: 'exito' },
+        ]}
+      >
+        <TopLista titulo="Más dispensados (unidades)" datos={resumen.porUnidades} />
+        <TopLista titulo="Mayor gasto (S/)" datos={resumen.porGasto} formato={formatoSoles} />
+      </ResumenLista>
 
-      {/* Global Totals KPI */}
-      {reporte.medicamentos.length > 0 && (
-        <div className="no-print" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '20px', marginBottom: '24px' }}>
-          <div className="dash-chart-card" style={{ padding: '20px', background: 'linear-gradient(135deg, rgba(14, 165, 233, 0.1), rgba(15, 23, 42, 0.5))' }}>
-            <span style={{ display: 'block', fontSize: '0.85rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Sub Total (S/.)</span>
-            <span style={{ display: 'block', fontSize: '2rem', fontWeight: '800', color: '#fff', marginTop: '8px' }}>S/ {reporte.totales.sub_total.toFixed(2)}</span>
-          </div>
-          <div className="dash-chart-card" style={{ padding: '20px', background: 'linear-gradient(135deg, rgba(234, 179, 8, 0.1), rgba(15, 23, 42, 0.5))' }}>
-            <span style={{ display: 'block', fontSize: '0.85rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>IGV (18%)</span>
-            <span style={{ display: 'block', fontSize: '2rem', fontWeight: '800', color: '#facc15', marginTop: '8px' }}>S/ {reporte.totales.igv.toFixed(2)}</span>
-          </div>
-          <div className="dash-chart-card" style={{ padding: '20px', background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.1), rgba(15, 23, 42, 0.5))' }}>
-            <span style={{ display: 'block', fontSize: '0.85rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Total General</span>
-            <span style={{ display: 'block', fontSize: '2rem', fontWeight: '800', color: '#10b981', marginTop: '8px' }}>S/ {reporte.totales.total.toFixed(2)}</span>
-          </div>
+      <PanelFiltros
+        titulo="Filtros del reporte"
+        total={cargando ? 'Calculando…' : `${formatoNumero(medicamentosFiltrados.length)} productos`}
+        hayFiltros={hayFiltros}
+        onLimpiar={() => setFiltros(filtrosIniciales())}
+      >
+        <CampoBusqueda valor={filtros.search} placeholder="Código o medicamento..." onChange={search => setFiltros({ ...filtros, search })} />
+        <div className="form-group filtro-campo">
+          <label className="form-label">Empresa</label>
+          <Select
+            styles={selectStyles}
+            {...selectPortalProps}
+            options={empresaOptions}
+            isClearable
+            placeholder="Todas..."
+            value={empresaOptions.find(o => o.value === filtros.empresa_id) || null}
+            onChange={opt => setFiltros({ ...filtros, empresa_id: opt ? opt.value : '' })}
+            noOptionsMessage={() => 'Sin resultados'}
+          />
         </div>
-      )}
+        <div className="form-group filtro-campo">
+          <label className="form-label">Obra</label>
+          <select className="form-control" value={filtros.obra} onChange={e => setFiltros({ ...filtros, obra: e.target.value })}>
+            <option value="">Todas</option>
+            {obras.map(o => <option key={o.id} value={o.nombre}>{o.nombre}</option>)}
+          </select>
+        </div>
+        <FiltroFechas etiqueta="Fecha de atención" valor={filtros.rango} onChange={rango => setFiltros({ ...filtros, rango })} />
+      </PanelFiltros>
 
-      {/* Table */}
-      <div className="dash-chart-card print-full-width">
-        <div className="dash-chart-header print-only" style={{ display: 'none', padding: '20px', borderBottom: '2px solid #000' }}>
-          <h2 style={{ color: '#000', margin: 0, marginBottom: '12px' }}>Reporte de Consumo de Medicamentos</h2>
-          <div style={{ display: 'flex', gap: '40px', color: '#000', marginBottom: '8px' }}>
-            <div><strong>Empresa:</strong> {empresas.find(e => e.id.toString() === filtros.empresa_id)?.nombre || 'Todas las Empresas'}</div>
-            <div><strong>Obra:</strong> {filtros.obra || 'Todas las obras'}</div>
-            <div><strong>Rango de Fechas:</strong> {(filtros.fecha_inicio && filtros.fecha_fin) ? `${filtros.fecha_inicio.toLocaleDateString()} al ${filtros.fecha_fin.toLocaleDateString()}` : 'Todas las fechas'}</div>
+      {error && <div className="alerta-error no-print" role="alert">{error}</div>}
+
+      <div className="glass-panel panel-tabla print-full-width">
+        <div className="print-only" style={{ display: 'none', padding: 20, borderBottom: '2px solid #000' }}>
+          <h2 style={{ color: '#000', margin: '0 0 12px' }}>Reporte de Consumo de Medicamentos</h2>
+          <div style={{ display: 'flex', gap: 40, color: '#000', marginBottom: 8, flexWrap: 'wrap' }}>
+            <div><strong>Empresa:</strong> {empresaNombre}</div>
+            <div><strong>Obra:</strong> {obraNombre}</div>
+            <div><strong>Rango de fechas:</strong> {textoRango(filtros.rango)}</div>
           </div>
-          {reporte.medicamentos.length > 0 && (
-            <div style={{ display: 'flex', gap: '40px', color: '#000' }}>
-              <div><strong>Sub Total:</strong> S/ {reporte.totales.sub_total.toFixed(2)}</div>
-              <div><strong>IGV (18%):</strong> S/ {reporte.totales.igv.toFixed(2)}</div>
-              <div><strong>Total General:</strong> S/ {reporte.totales.total.toFixed(2)}</div>
-            </div>
-          )}
+          <div style={{ display: 'flex', gap: 40, color: '#000', flexWrap: 'wrap' }}>
+            <div><strong>Sub total:</strong> S/ {reporte.totales.sub_total.toFixed(2)}</div>
+            <div><strong>IGV (18%):</strong> S/ {reporte.totales.igv.toFixed(2)}</div>
+            <div><strong>Total general:</strong> S/ {reporte.totales.total.toFixed(2)}</div>
+          </div>
         </div>
-        <div className="dash-chart-body" style={{ overflowX: 'auto', maxWidth: '100%', padding: 0 }}>
-          {medicamentosFiltrados.length > 0 ? (
-            <table className="table" style={{ minWidth: '100%', margin: 0, whiteSpace: 'nowrap' }}>
-              <thead style={{ background: 'rgba(15, 23, 42, 0.9)' }}>
+        {medicamentosFiltrados.length > 0 ? (
+          <div className="table-container">
+            <table className="table tabla-matriz">
+              <thead>
                 <tr>
-                  <th>Código</th>
-                  <th>Medicamento</th>
+                  <th className="col-fija">Medicamento</th>
                   <th>Presentación</th>
-                  {reporte.rango_fechas.map(f => (
-                    <th key={f} style={{ textAlign: 'center', padding: '16px 8px' }} title={f}>{fechaCorta(f)}</th>
-                  ))}
-                  <th style={{ textAlign: 'center', borderLeft: '1px solid rgba(255,255,255,0.1)' }}>Sub Total (Cant)</th>
-                  <th style={{ textAlign: 'right' }}>Precio UND</th>
-                  <th style={{ textAlign: 'right', color: 'var(--primary-color)' }}>Total (S/.)</th>
+                  {reporte.rango_fechas.map(f => <th key={f} className="col-centro" title={f}>{fechaCorta(f)}</th>)}
+                  <th className="col-num">Sub total (cant)</th>
+                  <th className="col-num">Precio und</th>
+                  <th className="col-num">Total (S/)</th>
                 </tr>
               </thead>
               <tbody>
                 {medicamentosFiltrados.map(med => (
                   <tr key={med.id}>
-                    <td style={{ color: 'var(--text-muted)' }}>{med.codigo}</td>
-                    <td style={{ fontWeight: '500' }}>{med.nombre}</td>
-                    <td>{med.presentacion}</td>
+                    <td className="col-fija">
+                      <span style={{ fontWeight: 600 }}>{med.nombre}</span>
+                      <span className="celda-secundaria">{med.codigo}</span>
+                    </td>
+                    <td className="nowrap">{med.presentacion}</td>
                     {reporte.rango_fechas.map(f => (
-                      <td key={f} style={{ textAlign: 'center', padding: '16px 8px', color: med.consumos[f] ? '#fff' : 'var(--text-muted)' }}>
+                      <td key={f} className="col-centro" style={{ color: med.consumos[f] ? '#fff' : 'var(--text-muted)' }}>
                         {med.consumos[f] || 0}
                       </td>
                     ))}
-                    <td style={{ textAlign: 'center', fontWeight: 'bold', borderLeft: '1px solid rgba(255,255,255,0.05)' }}>
-                      {med.sub_total_cantidad}
-                    </td>
-                    <td style={{ textAlign: 'right' }}>{med.precio_und.toFixed(2)}</td>
-                    <td style={{ textAlign: 'right', fontWeight: 'bold', color: 'var(--primary-color)' }}>
-                      {med.total_soles.toFixed(2)}
-                    </td>
+                    <td className="col-num" style={{ fontWeight: 700 }}>{med.sub_total_cantidad}</td>
+                    <td className="col-num">{med.precio_und.toFixed(2)}</td>
+                    <td className="col-num" style={{ fontWeight: 700, color: 'var(--primary-color)' }}>{med.total_soles.toFixed(2)}</td>
                   </tr>
                 ))}
               </tbody>
+              <tfoot>
+                <tr>
+                  <td colSpan={reporte.rango_fechas.length + 4} className="col-num" style={{ fontWeight: 600 }}>Sub total</td>
+                  <td className="col-num">{reporte.totales.sub_total.toFixed(2)}</td>
+                </tr>
+                <tr>
+                  <td colSpan={reporte.rango_fechas.length + 4} className="col-num" style={{ fontWeight: 600 }}>IGV (18%)</td>
+                  <td className="col-num">{reporte.totales.igv.toFixed(2)}</td>
+                </tr>
+                <tr>
+                  <td colSpan={reporte.rango_fechas.length + 4} className="col-num" style={{ fontWeight: 700 }}>Total general</td>
+                  <td className="col-num" style={{ fontWeight: 700 }}>{reporte.totales.total.toFixed(2)}</td>
+                </tr>
+              </tfoot>
             </table>
-          ) : (
-            <div style={{ padding: '60px 20px', textAlign: 'center', color: 'var(--text-muted)' }}>
-              {isLoading
-                ? 'Cargando datos...'
-                : (reporte.medicamentos.length
-                  ? 'Sin coincidencias para la búsqueda'
-                  : 'Realiza una búsqueda para ver el reporte')}
-            </div>
-          )}
-        </div>
+          </div>
+        ) : (
+          <div className="vacio" style={{ padding: '60px 20px', textAlign: 'center', color: 'var(--text-muted)' }}>
+            {cargando ? 'Calculando el reporte…' : (reporte.medicamentos.length ? 'Sin coincidencias para la búsqueda.' : 'No hubo consumo de medicamentos en el periodo elegido.')}
+          </div>
+        )}
       </div>
-      
-      {/* Print Styles */}
+
       <style>{`
         @media print {
-          .page-container { padding: 0 !important; }
-          .no-print { display: none !important; }
-          .print-only { display: block !important; }
-          .dash-chart-card { border: none !important; box-shadow: none !important; background: transparent !important; }
-          .table { border: 1px solid #ddd; }
-          .table th { background: #f1f5f9 !important; color: #000 !important; border: 1px solid #ddd !important; }
-          .table td { color: #000 !important; border: 1px solid #ddd !important; }
-          body { background: #fff !important; }
+          .consumo-page .no-print { display: none !important; }
+          .consumo-page .print-only { display: block !important; }
+          .consumo-page .panel-tabla { border: none !important; box-shadow: none !important; background: transparent !important; }
+          .consumo-page .table th { background: #f1f5f9 !important; color: #000 !important; border: 1px solid #ddd !important; position: static !important; }
+          .consumo-page .table td { color: #000 !important; border: 1px solid #ddd !important; background: #fff !important; position: static !important; }
           * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
         }
       `}</style>

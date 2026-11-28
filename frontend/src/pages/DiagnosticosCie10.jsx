@@ -1,252 +1,239 @@
-import { useState, useEffect, useRef } from 'react';
-import { apiFetch, apiJson } from '../api';
-import { Search, Plus, Trash2, Edit2, FileSpreadsheet, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Plus, Trash2, Edit2, FileSpreadsheet, BookOpen, Search as SearchIcon, CalendarPlus } from 'lucide-react';
+import { apiFetch, apiJson, mensajeDeError } from '../api';
+import { hayRango, rangoAIso, rangoDePeriodo, RANGO_VACIO } from '../fecha';
+import { usePermisos } from '../sesion';
+import FormModal, { camposVacios, limpiarTextos } from '../components/FormModal';
+import ResumenLista, { formatoNumero } from '../components/ResumenLista';
+import { CampoBusqueda, FiltroFechas, PanelFiltros, Paginacion } from '../components/Filtros';
+import { FechaCelda, FilaVacia } from '../components/Celdas';
+
+const POR_PAGINA = 20;
+const FORM_VACIO = { id: null, codigo: '', descripcion: '' };
+
+/** Arma la consulta del listado. El CIE-10 trae ~15.000 codigos, asi que la
+ *  busqueda, la fecha y la paginacion se resuelven en el servidor. */
+const consulta = ({ skip, limit, search, rango }) => {
+  const params = new URLSearchParams({ skip: String(skip), limit: String(limit) });
+  if (search) params.set('search', search);
+  const { desde, hasta } = rangoAIso(rango);
+  if (desde) params.set('desde', desde);
+  if (hasta) params.set('hasta', hasta);
+  return `/diagnosticos/?${params.toString()}`;
+};
 
 const DiagnosticosCie10 = () => {
+  const permisos = usePermisos('cie10');
   const [diagnosticos, setDiagnosticos] = useState([]);
   const [total, setTotal] = useState(0);
+  const [totalCatalogo, setTotalCatalogo] = useState(0);
+  const [delMes, setDelMes] = useState(0);
   const [page, setPage] = useState(0);
-  const [searchTerm, setSearchTerm] = useState('');
-  const limit = 10;
-  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const [rango, setRango] = useState(RANGO_VACIO);
+  const [cargando, setCargando] = useState(true);
   const [isImporting, setIsImporting] = useState(false);
-  
-  const [newDiag, setNewDiag] = useState({
-    id: null,
-    codigo: '',
-    descripcion: ''
-  });
-  
+  const [form, setForm] = useState(null);
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState('');
   const fileInputRef = useRef(null);
 
-  const fetchDiagnosticos = () => {
-    apiJson(`/diagnosticos/?skip=${page * limit}&limit=${limit}${searchTerm ? `&search=${encodeURIComponent(searchTerm)}` : ''}`)
+  const cargar = useCallback(() => {
+    setCargando(true);
+    apiJson(consulta({ skip: page * POR_PAGINA, limit: POR_PAGINA, search, rango }))
       .then(data => {
         setDiagnosticos(data.items || []);
         setTotal(data.total || 0);
       })
-      .catch(err => console.error("Error cargando diagnosticos", err));
-  };
+      .catch(() => { setDiagnosticos([]); setTotal(0); })
+      .finally(() => setCargando(false));
+  }, [page, search, rango]);
+
+  // Totales del dashboard: el catalogo completo y lo registrado este mes.
+  const cargarResumen = useCallback(() => {
+    apiJson(consulta({ skip: 0, limit: 1, search: '', rango: RANGO_VACIO }))
+      .then(d => setTotalCatalogo(d.total || 0)).catch(() => {});
+    apiJson(consulta({ skip: 0, limit: 1, search: '', rango: rangoDePeriodo('mes') }))
+      .then(d => setDelMes(d.total || 0)).catch(() => {});
+  }, []);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      fetchDiagnosticos();
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [page, searchTerm]);
+    const espera = setTimeout(cargar, 300);
+    return () => clearTimeout(espera);
+  }, [cargar]);
 
-  const handleAdd = (e) => {
-    e.preventDefault();
-    
-    const isEdit = !!newDiag.id;
-    const url = isEdit ? `/diagnosticos/${newDiag.id}` : `/diagnosticos/`;
-    const method = isEdit ? 'PUT' : 'POST';
+  useEffect(() => { cargarResumen(); }, [cargarResumen]);
 
-    const payload = { codigo: newDiag.codigo, descripcion: newDiag.descripcion };
+  const recargarTodo = () => { cargar(); cargarResumen(); };
 
-    apiFetch(url, {
-      method: method,
-      body: JSON.stringify(payload)
-    })
-    .then(res => {
-      if(!res.ok) throw new Error("Error al guardar");
-      return res.json();
-    })
-    .then(() => {
-      fetchDiagnosticos();
-      setIsModalOpen(false);
-      setNewDiag({ id: null, codigo: '', descripcion: '' });
-    })
-    .catch(err => {
-      alert("Error al guardar el diagnóstico (Verifica que el código no exista o sea correcto).");
-      console.error(err);
-    });
+  const abrir = (d = null) => {
+    setError('');
+    setForm(d ? { id: d.id, codigo: d.codigo, descripcion: d.descripcion } : { ...FORM_VACIO });
   };
 
-  const openEditModal = (diag) => {
-    setNewDiag({ id: diag.id, codigo: diag.codigo, descripcion: diag.descripcion });
-    setIsModalOpen(true);
-  };
-
-  const handleDelete = (id) => {
-    if (window.confirm('¿Eliminar este diagnóstico del catálogo?')) {
-      apiFetch(`/diagnosticos/${id}`, { method: 'DELETE' })
-        .then(() => fetchDiagnosticos())
-        .catch(err => console.error("Error eliminando", err));
+  const guardar = async () => {
+    const datos = limpiarTextos(form);
+    const faltan = camposVacios(datos, { codigo: 'Código', descripcion: 'Descripción' });
+    if (faltan) { setError(faltan); return; }
+    setGuardando(true);
+    setError('');
+    try {
+      const res = await apiFetch(datos.id ? `/diagnosticos/${datos.id}` : '/diagnosticos/', {
+        method: datos.id ? 'PUT' : 'POST',
+        body: JSON.stringify({ codigo: datos.codigo.toUpperCase(), descripcion: datos.descripcion }),
+      });
+      if (!res.ok) throw new Error(await mensajeDeError(res));
+      setForm(null);
+      recargarTodo();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setGuardando(false);
     }
   };
 
-  const handleImport = (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    
-    setIsImporting(true);
-    const formData = new FormData();
-    formData.append('file', file);
-    
-    apiFetch('/diagnosticos/importar/', {
-      method: 'POST',
-      body: formData
-    })
-    .then(async res => {
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.detail || "Error desconocido del servidor");
-      }
-      return data;
-    })
-    .then(data => {
-      setIsImporting(false);
-      alert(data.message || "Importación completada");
-      fetchDiagnosticos();
-      if(fileInputRef.current) fileInputRef.current.value = '';
-    })
-    .catch(err => {
-      setIsImporting(false);
-      alert("Error en la importación: " + err.message);
-      console.error(err);
-      if(fileInputRef.current) fileInputRef.current.value = '';
-    });
+  const eliminar = async (d) => {
+    if (!window.confirm(`¿Eliminar el diagnóstico ${d.codigo} del catálogo?`)) return;
+    const res = await apiFetch(`/diagnosticos/${d.id}`, { method: 'DELETE' });
+    if (!res.ok) { alert(await mensajeDeError(res)); return; }
+    recargarTodo();
   };
 
-  // Removed frontend filter, handled by server
+  const importar = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    setIsImporting(true);
+    const datos = new FormData();
+    datos.append('file', file);
+    try {
+      const res = await apiFetch('/diagnosticos/importar/', { method: 'POST', body: datos });
+      if (!res.ok) throw new Error(await mensajeDeError(res));
+      const respuesta = await res.json();
+      alert(respuesta.message || 'Importación completada');
+      recargarTodo();
+    } catch (err) {
+      alert('Error en la importación: ' + err.message);
+    } finally {
+      setIsImporting(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const totalPaginas = Math.max(1, Math.ceil(total / POR_PAGINA));
+  const hayFiltros = Boolean(search || hayRango(rango));
+  const conAcciones = permisos.editar || permisos.eliminar;
 
   return (
     <div>
-      <div className="flex justify-between items-center mb-4">
-        <h1>Catálogo de Diagnósticos (CIE-10)</h1>
-        <div style={{display: 'flex', gap: '10px'}}>
-          <input 
-            type="file" 
-            accept=".xlsx, .xls" 
-            style={{display: 'none'}} 
-            ref={fileInputRef}
-            onChange={handleImport}
-          />
-          <button className="btn btn-secondary" onClick={() => fileInputRef.current?.click()} disabled={isImporting}>
-            {isImporting ? <span className="spinner"></span> : <FileSpreadsheet size={18} style={{marginRight: '8px'}} />}
-            Importar Excel
-          </button>
-          
-          <button className="btn btn-primary" onClick={() => { setNewDiag({id: null, codigo: '', descripcion: ''}); setIsModalOpen(true); }}>
-            <Plus size={18} style={{marginRight: '8px'}} /> Nuevo Diagnóstico
-          </button>
+      <div className="page-header">
+        <div>
+          <h1>Catálogo de Diagnósticos (CIE-10)</h1>
+          <p>Códigos que se eligen en el diagnóstico de cada atención</p>
         </div>
-      </div>
-
-      <div className="glass-panel">
-        <div className="filter-bar">
-          <div className="form-group mb-0" style={{flex: 1}}>
-            <div style={{position: 'relative'}}>
-              <Search size={18} style={{position: 'absolute', top: '14px', left: '14px', color: 'var(--text-muted)'}} />
-              <input 
-                className="form-control search-input" 
-                style={{paddingLeft: '40px'}}
-                placeholder="Buscar por código o descripción..." 
-                value={searchTerm} 
-                onChange={e => { setSearchTerm(e.target.value); setPage(0); }} 
-              />
-            </div>
-          </div>
-          <div style={{color: 'var(--text-muted)', fontSize: '0.9rem', display: 'flex', alignItems: 'center'}}>
-            Total: {total} registros
-          </div>
-        </div>
-
-        <div className="table-container">
-          <table className="table table-compact">
-            <thead>
-              <tr>
-                <th style={{width: '120px'}}>Código</th>
-                <th>Descripción / Enfermedad</th>
-                <th style={{width: '100px', textAlign: 'center'}}>Acciones</th>
-              </tr>
-            </thead>
-            <tbody>
-              {diagnosticos.map(d => (
-                <tr key={d.id}>
-                  <td><strong>{d.codigo}</strong></td>
-                  <td>{d.descripcion}</td>
-                  <td style={{textAlign: 'center', whiteSpace: 'nowrap'}}>
-                    <button className="icon-btn text-primary" style={{marginRight: '8px', padding: '4px'}} onClick={() => openEditModal(d)} title="Editar">
-                      <Edit2 size={16} />
-                    </button>
-                    <button className="icon-btn text-danger" style={{padding: '4px'}} onClick={() => handleDelete(d.id)} title="Eliminar">
-                      <Trash2 size={16} />
-                    </button>
-                  </td>
-                </tr>
-              ))}
-              {diagnosticos.length === 0 && (
-                <tr>
-                  <td colSpan="3" style={{textAlign: 'center', padding: '2rem'}}>No se encontraron diagnósticos</td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-          
-          {total > limit && (
-            <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '15px', borderTop: '1px solid var(--border-color)'}}>
-              <button 
-                className="btn btn-secondary" 
-                onClick={() => setPage(p => Math.max(0, p - 1))} 
-                disabled={page === 0}
-              >
-                Anterior
+        <div className="page-header-acciones">
+          {permisos.crear && (
+            <>
+              <input type="file" accept=".xlsx, .xls" style={{ display: 'none' }} ref={fileInputRef} onChange={importar} />
+              <button type="button" className="btn btn-secondary" onClick={() => fileInputRef.current?.click()} disabled={isImporting}>
+                <FileSpreadsheet size={18} /> {isImporting ? 'Importando…' : 'Importar Excel'}
               </button>
-              <span style={{fontSize: '0.9rem', color: 'var(--text-muted)'}}>
-                Página {page + 1} de {Math.ceil(total / limit)}
-              </span>
-              <button 
-                className="btn btn-secondary" 
-                onClick={() => setPage(p => p + 1)} 
-                disabled={(page + 1) * limit >= total}
-              >
-                Siguiente
+              <button type="button" className="btn btn-primary" onClick={() => abrir()}>
+                <Plus size={18} /> Nuevo diagnóstico
               </button>
-            </div>
+            </>
           )}
         </div>
       </div>
 
-      {isModalOpen && (
-        <div className="modal-overlay">
-          <div className="modal-content" style={{maxWidth: '500px', padding: '0'}}>
-            <div className="modal-header" style={{padding: '20px', borderBottom: '1px solid var(--border-color)', display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}>
-              <h3 style={{margin: 0}}>{newDiag.id ? 'Editar Diagnóstico' : 'Registrar Nuevo Diagnóstico'}</h3>
-              <button className="icon-btn text-muted" onClick={() => setIsModalOpen(false)}><X size={20} /></button>
-            </div>
-            
-            <div className="modal-body" style={{padding: '20px'}}>
-              <form onSubmit={handleAdd}>
-                <div className="form-group">
-                  <label className="form-label">Código CIE-10 (u otro)</label>
-                  <input 
-                    type="text" 
-                    className="form-control" 
-                    value={newDiag.codigo} 
-                    onChange={e => setNewDiag({...newDiag, codigo: e.target.value})} 
-                    required 
-                  />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Descripción / Enfermedad</label>
-                  <textarea 
-                    className="form-control" 
-                    rows="4"
-                    value={newDiag.descripcion} 
-                    onChange={e => setNewDiag({...newDiag, descripcion: e.target.value})} 
-                    required 
-                  />
-                </div>
-                <div className="modal-actions" style={{marginTop: '30px', display: 'flex', justifyContent: 'flex-end', gap: '10px'}}>
-                  <button type="button" className="btn btn-secondary" onClick={() => setIsModalOpen(false)}>Cancelar</button>
-                  <button type="submit" className="btn btn-primary">Guardar Diagnóstico</button>
-                </div>
-              </form>
-            </div>
-          </div>
+      <ResumenLista
+        id="cie10"
+        titulo="Dashboard del catálogo CIE-10"
+        items={[
+          { etiqueta: 'Diagnósticos en catálogo', valor: formatoNumero(totalCatalogo), icono: BookOpen },
+          { etiqueta: 'Coinciden con los filtros', valor: formatoNumero(total), icono: SearchIcon, tono: 'violeta' },
+          { etiqueta: 'Registrados este mes', valor: formatoNumero(delMes), icono: CalendarPlus, tono: 'exito' },
+        ]}
+      />
+
+      <PanelFiltros
+        total={`${formatoNumero(total)} registros`}
+        hayFiltros={hayFiltros}
+        onLimpiar={() => { setSearch(''); setRango(RANGO_VACIO); setPage(0); }}
+      >
+        <CampoBusqueda valor={search} placeholder="Código o descripción..." onChange={v => { setSearch(v); setPage(0); }} />
+        <FiltroFechas etiqueta="Fecha de registro" valor={rango} onChange={r => { setRango(r); setPage(0); }} />
+      </PanelFiltros>
+
+      <div className="glass-panel panel-tabla">
+        <div className="table-container">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Código</th>
+                <th>Descripción / enfermedad</th>
+                <th>Registro</th>
+                {conAcciones && <th className="col-acciones">Acciones</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {(cargando || diagnosticos.length === 0) && (
+                <FilaVacia columnas={conAcciones ? 4 : 3} cargando={cargando} texto="No se encontraron diagnósticos." />
+              )}
+              {!cargando && diagnosticos.map(d => (
+                <tr key={d.id}>
+                  <td className="col-codigo">{d.codigo}</td>
+                  <td className="col-texto-largo">{d.descripcion}</td>
+                  <td className="col-fecha"><FechaCelda valor={d.created_at} sinHora /></td>
+                  {conAcciones && (
+                    <td className="col-acciones">
+                      <div className="acciones-fila">
+                        {permisos.editar && <button type="button" className="action-btn edit" title="Editar" onClick={() => abrir(d)}><Edit2 size={16} /></button>}
+                        {permisos.eliminar && <button type="button" className="action-btn delete" title="Eliminar" onClick={() => eliminar(d)}><Trash2 size={16} /></button>}
+                      </div>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
+        <Paginacion pagina={page} totalPaginas={totalPaginas} onCambiar={setPage} total={total} unidad="diagnósticos" />
+      </div>
+
+      {form && (
+        <FormModal
+          titulo={form.id ? 'Editar diagnóstico' : 'Registrar nuevo diagnóstico'}
+          onCerrar={() => !guardando && setForm(null)}
+          onSubmit={guardar}
+          guardando={guardando}
+          error={error}
+          ancho={520}
+          textoGuardar="Guardar diagnóstico"
+        >
+          <div className="form-group">
+            <label className="form-label">Código CIE-10</label>
+            <input
+              required
+              maxLength={50}
+              className="form-control"
+              placeholder="Ej. J00"
+              style={{ textTransform: 'uppercase' }}
+              value={form.codigo}
+              onChange={e => setForm({ ...form, codigo: e.target.value })}
+            />
+          </div>
+          <div className="form-group">
+            <label className="form-label">Descripción / enfermedad</label>
+            <textarea
+              required
+              maxLength={255}
+              rows={4}
+              className="form-control"
+              value={form.descripcion}
+              onChange={e => setForm({ ...form, descripcion: e.target.value })}
+            />
+          </div>
+        </FormModal>
       )}
     </div>
   );

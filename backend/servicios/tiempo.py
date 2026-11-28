@@ -12,7 +12,25 @@ tzinfo -- pero por la via que no esta deprecada.
 """
 from datetime import datetime, timezone
 
+from fastapi import HTTPException
+
 
 def ahora_utc() -> datetime:
     """Hora UTC actual, sin tzinfo (igual que el viejo datetime.utcnow())."""
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def instante_utc(valor, nombre: str = "fecha"):
+    """Un instante ISO 8601 que manda el navegador (los filtros de fecha) en el
+    formato de la base: UTC sin tzinfo. Los filtros de los listados llegan asi
+    y no como «AAAA-MM-DD» porque el dia que importa es el de Peru, no el UTC:
+    el navegador manda el inicio de su dia local ya convertido."""
+    if not valor:
+        return None
+    try:
+        instante = datetime.fromisoformat(str(valor).strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Parámetro '{nombre}' inválido: use formato ISO 8601.")
+    if instante.tzinfo is not None:
+        instante = instante.astimezone(timezone.utc).replace(tzinfo=None)
+    return instante

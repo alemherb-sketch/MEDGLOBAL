@@ -14,9 +14,10 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 
 import models
 import schemas
-from dependencias import RequiereSesion, SesionDB
+from dependencias import Permiso, RequiereSesion, SesionDB
 from servicios import crud
 from servicios.codigos import siguiente_codigo
+from servicios.tiempo import instante_utc
 
 router = APIRouter(dependencies=[RequiereSesion])
 
@@ -24,8 +25,15 @@ router = APIRouter(dependencies=[RequiereSesion])
 # --- Diagnosticos CIE-10 ----------------------------------------------------
 
 @router.get("/diagnosticos/", response_model=schemas.PaginatedDiagnosticos, tags=["cie10"])
-def listar_diagnosticos(db: SesionDB, search: Optional[str] = None, skip: int = 0, limit: int = 50):
+def listar_diagnosticos(db: SesionDB, search: Optional[str] = None, skip: int = 0, limit: int = 50,
+                        desde: Optional[str] = None, hasta: Optional[str] = None):
     consulta = db.query(models.DiagnosticoCie10).filter(models.DiagnosticoCie10.is_deleted == False)  # noqa: E712
+    # Fecha de registro [desde, hasta): el filtro de fecha del listado.
+    inicio, fin = instante_utc(desde, "desde"), instante_utc(hasta, "hasta")
+    if inicio:
+        consulta = consulta.filter(models.DiagnosticoCie10.created_at >= inicio)
+    if fin:
+        consulta = consulta.filter(models.DiagnosticoCie10.created_at < fin)
     if search:
         patron = f"%{search}%"
         consulta = consulta.filter(
@@ -38,7 +46,7 @@ def listar_diagnosticos(db: SesionDB, search: Optional[str] = None, skip: int = 
     }
 
 
-@router.post("/diagnosticos/", response_model=schemas.DiagnosticoCie10, tags=["cie10"])
+@router.post("/diagnosticos/", response_model=schemas.DiagnosticoCie10, tags=["cie10"], dependencies=[Permiso("cie10", "crear")])
 def crear_diagnostico(diag: schemas.DiagnosticoCie10Create, db: SesionDB):
     crud.rechazar_duplicado(
         db, models.DiagnosticoCie10, models.DiagnosticoCie10.codigo, diag.codigo,
@@ -51,7 +59,7 @@ def crear_diagnostico(diag: schemas.DiagnosticoCie10Create, db: SesionDB):
     return fila
 
 
-@router.put("/diagnosticos/{id}", response_model=schemas.DiagnosticoCie10, tags=["cie10"])
+@router.put("/diagnosticos/{id}", response_model=schemas.DiagnosticoCie10, tags=["cie10"], dependencies=[Permiso("cie10", "editar")])
 def editar_diagnostico(id: str, diag: schemas.DiagnosticoCie10Create, db: SesionDB):
     fila = crud.obtener_o_404(db, models.DiagnosticoCie10, id, "Diagnóstico no encontrado")
     # El codigo es UNIQUE incluso para filas borradas en logico, asi que la
@@ -68,7 +76,7 @@ def editar_diagnostico(id: str, diag: schemas.DiagnosticoCie10Create, db: Sesion
     return fila
 
 
-@router.delete("/diagnosticos/{id}", tags=["cie10"])
+@router.delete("/diagnosticos/{id}", tags=["cie10"], dependencies=[Permiso("cie10", "eliminar")])
 def borrar_diagnostico(id: str, db: SesionDB):
     return crud.borrado_logico(db, models.DiagnosticoCie10, id, "Diagnóstico no encontrado")
 
@@ -76,7 +84,7 @@ def borrar_diagnostico(id: str, db: SesionDB):
 _PATRON_CIE10 = re.compile(r"^([A-Z0-9.]{3,8})\s*-\s*(.+)$")
 
 
-@router.post("/diagnosticos/importar/", tags=["cie10"])
+@router.post("/diagnosticos/importar/", tags=["cie10"], dependencies=[Permiso("cie10", "crear")])
 async def importar_diagnosticos(db: SesionDB, file: UploadFile = File(...)):
     """Importa un Excel de CIE-10, ya sea con una sola columna
     «CODIGO - DESCRIPCION» o con codigo y descripcion en columnas separadas."""
@@ -140,7 +148,7 @@ def listar_empresas(db: SesionDB):
     return crud.listar_vigentes(db, models.Empresa)
 
 
-@router.post("/empresas/", response_model=schemas.Empresa, tags=["empresas"])
+@router.post("/empresas/", response_model=schemas.Empresa, tags=["empresas"], dependencies=[Permiso("empresas", "crear")])
 def crear_empresa(empresa: schemas.EmpresaCreate, db: SesionDB):
     crud.rechazar_duplicado(db, models.Empresa, models.Empresa.ruc, empresa.ruc,
                             "Ya existe una empresa con ese RUC")
@@ -151,7 +159,7 @@ def crear_empresa(empresa: schemas.EmpresaCreate, db: SesionDB):
     return fila
 
 
-@router.put("/empresas/{id}", response_model=schemas.Empresa, tags=["empresas"])
+@router.put("/empresas/{id}", response_model=schemas.Empresa, tags=["empresas"], dependencies=[Permiso("empresas", "editar")])
 def editar_empresa(id: str, empresa: schemas.EmpresaCreate, db: SesionDB):
     fila = crud.obtener_o_404(db, models.Empresa, id, "Empresa no encontrada")
     crud.rechazar_duplicado(db, models.Empresa, models.Empresa.ruc, empresa.ruc,
@@ -162,7 +170,7 @@ def editar_empresa(id: str, empresa: schemas.EmpresaCreate, db: SesionDB):
     return fila
 
 
-@router.delete("/empresas/{id}", tags=["empresas"])
+@router.delete("/empresas/{id}", tags=["empresas"], dependencies=[Permiso("empresas", "eliminar")])
 def borrar_empresa(id: str, db: SesionDB):
     return crud.borrado_logico(db, models.Empresa, id, "Empresa no encontrada", "Eliminada")
 
@@ -197,7 +205,7 @@ def listar_obras(db: SesionDB):
     return [obra for (obra,) in filas if obra]
 
 
-@router.post("/trabajadores/", response_model=schemas.Trabajador, tags=["trabajadores"])
+@router.post("/trabajadores/", response_model=schemas.Trabajador, tags=["trabajadores"], dependencies=[Permiso("planilla", "crear")])
 def crear_trabajador(trabajador: schemas.TrabajadorCreate, db: SesionDB):
     datos = trabajador.model_dump()
     if not datos.get("codigo_trabajador"):
@@ -211,7 +219,7 @@ def crear_trabajador(trabajador: schemas.TrabajadorCreate, db: SesionDB):
     return fila
 
 
-@router.put("/trabajadores/{id}", response_model=schemas.Trabajador, tags=["trabajadores"])
+@router.put("/trabajadores/{id}", response_model=schemas.Trabajador, tags=["trabajadores"], dependencies=[Permiso("planilla", "editar")])
 def editar_trabajador(id: str, trabajador: schemas.TrabajadorCreate, db: SesionDB):
     fila = crud.obtener_o_404(db, models.Trabajador, id, "Trabajador no encontrado")
     crud.rechazar_duplicado(db, models.Trabajador, models.Trabajador.dni, trabajador.dni,
@@ -222,7 +230,7 @@ def editar_trabajador(id: str, trabajador: schemas.TrabajadorCreate, db: SesionD
     return fila
 
 
-@router.delete("/trabajadores/{id}", tags=["trabajadores"])
+@router.delete("/trabajadores/{id}", tags=["trabajadores"], dependencies=[Permiso("planilla", "eliminar")])
 def borrar_trabajador(id: str, db: SesionDB):
     return crud.borrado_logico(db, models.Trabajador, id, "Trabajador no encontrado")
 
@@ -234,7 +242,7 @@ def listar_sistemas(db: SesionDB):
     return crud.listar_vigentes(db, models.SistemaAtencion)
 
 
-@router.post("/sistemas/", response_model=schemas.Sistema, tags=["sistemas"])
+@router.post("/sistemas/", response_model=schemas.Sistema, tags=["sistemas"], dependencies=[Permiso("sistemas", "crear")])
 def crear_sistema(sistema: schemas.SistemaCreate, db: SesionDB):
     crud.rechazar_duplicado(db, models.SistemaAtencion, models.SistemaAtencion.nombre,
                             sistema.nombre, "Ya existe un sistema con ese nombre")
@@ -245,7 +253,7 @@ def crear_sistema(sistema: schemas.SistemaCreate, db: SesionDB):
     return fila
 
 
-@router.put("/sistemas/{id}", response_model=schemas.Sistema, tags=["sistemas"])
+@router.put("/sistemas/{id}", response_model=schemas.Sistema, tags=["sistemas"], dependencies=[Permiso("sistemas", "editar")])
 def editar_sistema(id: str, sistema: schemas.SistemaCreate, db: SesionDB):
     fila = crud.obtener_o_404(db, models.SistemaAtencion, id, "Sistema no encontrado")
     crud.rechazar_duplicado(db, models.SistemaAtencion, models.SistemaAtencion.nombre,
@@ -256,7 +264,7 @@ def editar_sistema(id: str, sistema: schemas.SistemaCreate, db: SesionDB):
     return fila
 
 
-@router.delete("/sistemas/{id}", tags=["sistemas"])
+@router.delete("/sistemas/{id}", tags=["sistemas"], dependencies=[Permiso("sistemas", "eliminar")])
 def borrar_sistema(id: str, db: SesionDB):
     return crud.borrado_logico(db, models.SistemaAtencion, id, "Sistema no encontrado")
 
@@ -266,7 +274,7 @@ def listar_clasificaciones(db: SesionDB):
     return crud.listar_vigentes(db, models.ClasificacionAtencion)
 
 
-@router.post("/clasificaciones/", response_model=schemas.Clasificacion, tags=["clasificaciones"])
+@router.post("/clasificaciones/", response_model=schemas.Clasificacion, tags=["clasificaciones"], dependencies=[Permiso("sistemas", "crear")])
 def crear_clasificacion(clasificacion: schemas.ClasificacionCreate, db: SesionDB):
     fila = models.ClasificacionAtencion(**clasificacion.model_dump())
     db.add(fila)
@@ -275,7 +283,7 @@ def crear_clasificacion(clasificacion: schemas.ClasificacionCreate, db: SesionDB
     return fila
 
 
-@router.put("/clasificaciones/{id}", response_model=schemas.Clasificacion, tags=["clasificaciones"])
+@router.put("/clasificaciones/{id}", response_model=schemas.Clasificacion, tags=["clasificaciones"], dependencies=[Permiso("sistemas", "editar")])
 def editar_clasificacion(id: str, clasificacion: schemas.ClasificacionCreate, db: SesionDB):
     fila = crud.obtener_o_404(db, models.ClasificacionAtencion, id, "Clasificación no encontrada")
     crud.aplicar_campos(fila, clasificacion.model_dump())
@@ -284,7 +292,7 @@ def editar_clasificacion(id: str, clasificacion: schemas.ClasificacionCreate, db
     return fila
 
 
-@router.delete("/clasificaciones/{id}", tags=["clasificaciones"])
+@router.delete("/clasificaciones/{id}", tags=["clasificaciones"], dependencies=[Permiso("sistemas", "eliminar")])
 def borrar_clasificacion(id: str, db: SesionDB):
     return crud.borrado_logico(db, models.ClasificacionAtencion, id, "Clasificación no encontrada")
 
@@ -296,7 +304,7 @@ def listar_obras_catalogo(db: SesionDB):
     return crud.listar_vigentes(db, models.Obra, orden=models.Obra.nombre)
 
 
-@router.post("/obras/", response_model=schemas.Obra, tags=["obras"])
+@router.post("/obras/", response_model=schemas.Obra, tags=["obras"], dependencies=[Permiso("sistemas", "crear")])
 def crear_obra(obra: schemas.ObraCreate, db: SesionDB):
     crud.rechazar_duplicado(db, models.Obra, models.Obra.nombre,
                             obra.nombre, "Ya existe una obra con ese nombre")
@@ -307,7 +315,7 @@ def crear_obra(obra: schemas.ObraCreate, db: SesionDB):
     return fila
 
 
-@router.put("/obras/{id}", response_model=schemas.Obra, tags=["obras"])
+@router.put("/obras/{id}", response_model=schemas.Obra, tags=["obras"], dependencies=[Permiso("sistemas", "editar")])
 def editar_obra(id: str, obra: schemas.ObraCreate, db: SesionDB):
     fila = crud.obtener_o_404(db, models.Obra, id, "Obra no encontrada")
     crud.rechazar_duplicado(db, models.Obra, models.Obra.nombre,
@@ -318,7 +326,7 @@ def editar_obra(id: str, obra: schemas.ObraCreate, db: SesionDB):
     return fila
 
 
-@router.delete("/obras/{id}", tags=["obras"])
+@router.delete("/obras/{id}", tags=["obras"], dependencies=[Permiso("sistemas", "eliminar")])
 def borrar_obra(id: str, db: SesionDB):
     return crud.borrado_logico(db, models.Obra, id, "Obra no encontrada")
 
@@ -330,7 +338,7 @@ def listar_personal_salud(db: SesionDB):
     return crud.listar_vigentes(db, models.PersonalSalud)
 
 
-@router.post("/personal_salud/", response_model=schemas.PersonalSalud, tags=["personal-salud"])
+@router.post("/personal_salud/", response_model=schemas.PersonalSalud, tags=["personal-salud"], dependencies=[Permiso("personal_salud", "crear")])
 def crear_personal_salud(personal: schemas.PersonalSaludCreate, db: SesionDB):
     crud.rechazar_duplicado(db, models.PersonalSalud, models.PersonalSalud.cmp, personal.cmp,
                             "Ya existe personal con ese CMP")
@@ -341,7 +349,7 @@ def crear_personal_salud(personal: schemas.PersonalSaludCreate, db: SesionDB):
     return fila
 
 
-@router.put("/personal_salud/{id}", response_model=schemas.PersonalSalud, tags=["personal-salud"])
+@router.put("/personal_salud/{id}", response_model=schemas.PersonalSalud, tags=["personal-salud"], dependencies=[Permiso("personal_salud", "editar")])
 def editar_personal_salud(id: str, personal: schemas.PersonalSaludCreate, db: SesionDB):
     fila = crud.obtener_o_404(db, models.PersonalSalud, id, "Personal no encontrado")
     crud.rechazar_duplicado(db, models.PersonalSalud, models.PersonalSalud.cmp, personal.cmp,
@@ -352,6 +360,6 @@ def editar_personal_salud(id: str, personal: schemas.PersonalSaludCreate, db: Se
     return fila
 
 
-@router.delete("/personal_salud/{id}", tags=["personal-salud"])
+@router.delete("/personal_salud/{id}", tags=["personal-salud"], dependencies=[Permiso("personal_salud", "eliminar")])
 def borrar_personal_salud(id: str, db: SesionDB):
     return crud.borrado_logico(db, models.PersonalSalud, id, "Personal no encontrado")

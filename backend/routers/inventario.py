@@ -1,6 +1,6 @@
 """Catalogo de medicamentos e insumos, y el kardex de movimientos."""
 import io
-from typing import List
+from typing import List, Optional
 
 import pandas as pd
 from fastapi import APIRouter, File, HTTPException, UploadFile
@@ -9,9 +9,10 @@ from sqlalchemy.orm import joinedload
 
 import models
 import schemas
-from dependencias import RequiereSesion, SesionDB, UsuarioActual
+from dependencias import Permiso, PermisoAlguno, RequiereSesion, SesionDB, UsuarioActual
 from servicios import crud, excel, stock
 from servicios.codigos import siguiente_codigo
+from servicios.tiempo import instante_utc
 
 router = APIRouter(dependencies=[RequiereSesion])
 
@@ -23,7 +24,7 @@ def listar_medicamentos(db: SesionDB):
     return crud.listar_vigentes(db, models.Medicamento)
 
 
-@router.post("/medicamentos/", response_model=schemas.Medicamento, tags=["medicamentos"])
+@router.post("/medicamentos/", response_model=schemas.Medicamento, tags=["medicamentos"], dependencies=[Permiso("medicamentos", "crear")])
 def crear_medicamento(medicamento: schemas.MedicamentoCreate, db: SesionDB):
     datos = medicamento.model_dump()
     if not datos.get("codigo"):
@@ -37,7 +38,7 @@ def crear_medicamento(medicamento: schemas.MedicamentoCreate, db: SesionDB):
     return fila
 
 
-@router.put("/medicamentos/{id}", response_model=schemas.Medicamento, tags=["medicamentos"])
+@router.put("/medicamentos/{id}", response_model=schemas.Medicamento, tags=["medicamentos"], dependencies=[Permiso("medicamentos", "editar")])
 def editar_medicamento(id: str, medicamento: schemas.MedicamentoCreate, db: SesionDB):
     fila = crud.obtener_o_404(db, models.Medicamento, id, "Medicamento no encontrado")
     crud.rechazar_duplicado(db, models.Medicamento, models.Medicamento.codigo, medicamento.codigo,
@@ -50,12 +51,12 @@ def editar_medicamento(id: str, medicamento: schemas.MedicamentoCreate, db: Sesi
     return fila
 
 
-@router.delete("/medicamentos/{id}", tags=["medicamentos"])
+@router.delete("/medicamentos/{id}", tags=["medicamentos"], dependencies=[Permiso("medicamentos", "eliminar")])
 def borrar_medicamento(id: str, db: SesionDB):
     return crud.borrado_logico(db, models.Medicamento, id, "Medicamento no encontrado")
 
 
-@router.post("/medicamentos/importar/", tags=["medicamentos"])
+@router.post("/medicamentos/importar/", tags=["medicamentos"], dependencies=[Permiso("medicamentos", "crear")])
 async def importar_medicamentos(db: SesionDB, usuario: UsuarioActual, file: UploadFile = File(...)):
     """Importa o actualiza el catalogo desde un Excel.
 
@@ -186,22 +187,30 @@ async def importar_medicamentos(db: SesionDB, usuario: UsuarioActual, file: Uplo
 # /kardex/todos/ va ANTES que /kardex/{medicamento_id}: si no, "todos" se
 # interpretaria como un id de medicamento.
 
-@router.get("/kardex/todos/", response_model=List[schemas.Kardex], tags=["kardex"])
-def listar_kardex_completo(db: SesionDB):
-    """Historial global de movimientos, para la pantalla de Control de Almacen."""
-    return (
+@router.get("/kardex/todos/", response_model=List[schemas.Kardex], tags=["kardex"], dependencies=[Permiso("almacen", "ver")])
+def listar_kardex_completo(db: SesionDB, desde: Optional[str] = None, hasta: Optional[str] = None):
+    """Historial global de movimientos, para la pantalla de Control de Almacen.
+
+    Sin rango trae los ultimos 1000. Con rango ([desde, hasta) en ISO, ver
+    servicios/tiempo.instante_utc) filtra en la base: si no, un periodo viejo
+    quedaba fuera de esos 1000 y el filtro de fecha no encontraba nada."""
+    consulta = (
         db.query(models.Kardex)
         # El esquema de respuesta anida el medicamento de cada movimiento: sin
         # esto son 1000 consultas extra, una por fila devuelta.
         .options(joinedload(models.Kardex.medicamento))
         .filter(models.Kardex.is_deleted == False)  # noqa: E712
-        .order_by(models.Kardex.fecha.desc())
-        .limit(1000)
-        .all()
     )
+    inicio, fin = instante_utc(desde, "desde"), instante_utc(hasta, "hasta")
+    if inicio:
+        consulta = consulta.filter(models.Kardex.fecha >= inicio)
+    if fin:
+        consulta = consulta.filter(models.Kardex.fecha < fin)
+    limite = 5000 if (inicio or fin) else 1000
+    return consulta.order_by(models.Kardex.fecha.desc()).limit(limite).all()
 
 
-@router.get("/kardex/{medicamento_id}", response_model=List[schemas.Kardex], tags=["kardex"])
+@router.get("/kardex/{medicamento_id}", response_model=List[schemas.Kardex], tags=["kardex"], dependencies=[PermisoAlguno(("almacen", "ver"), ("medicamentos", "ver"))])
 def listar_kardex_de_medicamento(medicamento_id: str, db: SesionDB):
     return (
         db.query(models.Kardex)
@@ -215,7 +224,7 @@ def listar_kardex_de_medicamento(medicamento_id: str, db: SesionDB):
     )
 
 
-@router.post("/kardex/", response_model=schemas.Kardex, tags=["kardex"])
+@router.post("/kardex/", response_model=schemas.Kardex, tags=["kardex"], dependencies=[Permiso("almacen", "crear")])
 def crear_movimiento_kardex(kardex: schemas.KardexCreate, db: SesionDB, usuario: UsuarioActual):
     medicamento = stock.buscar_medicamento(db, kardex.medicamento_id)
     fila = stock.registrar_movimiento(

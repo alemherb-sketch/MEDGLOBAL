@@ -1,7 +1,21 @@
-from pydantic import BaseModel, field_serializer, field_validator
-from typing import List, Optional, Any, Dict
+from pydantic import BaseModel, PlainSerializer, field_serializer, field_validator
+from typing import Annotated, List, Optional, Any, Dict
 from datetime import datetime, timezone
 import json
+
+
+def _a_iso_utc(valor: datetime) -> str:
+    """La base guarda UTC sin zona. Sin la marca, el navegador lee esa hora como
+    si fuera local: en Peru cada fecha salia corrida 5 horas y, peor, al volver
+    a guardar el formulario (inspeccion, botiquin) se corria otras 5. Es el
+    mismo arreglo que ya tenian Atencion.fecha y Kardex.fecha."""
+    if valor.tzinfo is None:
+        valor = valor.replace(tzinfo=timezone.utc)
+    return valor.isoformat()
+
+
+# Solo cambia como SALE la fecha; al entrar se sigue aceptando cualquier ISO.
+FechaUTC = Annotated[datetime, PlainSerializer(_a_iso_utc, return_type=str, when_used="json-unless-none")]
 
 # --- Autenticacion ---
 class UsuarioBase(BaseModel):
@@ -15,6 +29,14 @@ class UsuarioCreate(UsuarioBase):
 class Usuario(UsuarioBase):
     id: str
     estado: str
+    # Ya resueltos (rol + columna, ver permisos.py): {modulo: [acciones]}. La
+    # interfaz los usa para mostrar solo el menu y los botones permitidos; el
+    # que decide de verdad es el backend, endpoint por endpoint.
+    permisos: Dict[str, List[str]] = {}
+    # False = cuenta anterior a los permisos, que conserva el acceso completo.
+    permisos_personalizados: bool = False
+    creado_en: Optional[FechaUTC] = None
+    ultimo_ingreso: Optional[FechaUTC] = None
 
     class Config:
         from_attributes = True
@@ -23,6 +45,8 @@ class UsuarioAdminCreate(UsuarioBase):
     """Alta de cuenta desde el panel de administracion."""
     password: str
     estado: Optional[str] = "ACTIVO"
+    # Solo cuenta para ESTANDAR: un ADMIN puede todo.
+    permisos: Optional[Dict[str, List[str]]] = None
 
 
 class UsuarioAdminUpdate(BaseModel):
@@ -35,6 +59,7 @@ class UsuarioAdminUpdate(BaseModel):
     rol: Optional[str] = None
     estado: Optional[str] = None
     password: Optional[str] = None
+    permisos: Optional[Dict[str, List[str]]] = None
 
 
 class EventoAdmin(BaseModel):
@@ -45,7 +70,7 @@ class EventoAdmin(BaseModel):
     objetivo_id: Optional[str] = None
     detalle: Optional[str] = ""
     ip: Optional[str] = ""
-    creado_en: datetime
+    creado_en: FechaUTC
 
     class Config:
         from_attributes = True
@@ -69,8 +94,8 @@ class EmpresaCreate(EmpresaBase):
 
 class Empresa(EmpresaBase):
     id: str
-    created_at: Optional[datetime] = None
-    updated_at: Optional[datetime] = None
+    created_at: Optional[FechaUTC] = None
+    updated_at: Optional[FechaUTC] = None
     class Config:
         from_attributes = True
 # --- Trabajador ---
@@ -112,8 +137,8 @@ class TrabajadorCreate(TrabajadorBase):
 class Trabajador(TrabajadorBase):
     id: str
     empresa: Optional[Empresa] = None
-    created_at: Optional[datetime] = None
-    updated_at: Optional[datetime] = None
+    created_at: Optional[FechaUTC] = None
+    updated_at: Optional[FechaUTC] = None
 
     class Config:
         from_attributes = True
@@ -127,6 +152,7 @@ class ClasificacionCreate(ClasificacionBase):
 
 class Clasificacion(ClasificacionBase):
     id: str
+    created_at: Optional[FechaUTC] = None
 
     class Config:
         from_attributes = True
@@ -142,6 +168,7 @@ class DiagnosticoCie10Create(DiagnosticoCie10Base):
 
 class DiagnosticoCie10(DiagnosticoCie10Base):
     id: str
+    created_at: Optional[FechaUTC] = None
     class Config:
         from_attributes = True
 
@@ -157,6 +184,7 @@ class SistemaCreate(SistemaBase):
 
 class Sistema(SistemaBase):
     id: str
+    created_at: Optional[FechaUTC] = None
 
     class Config:
         from_attributes = True
@@ -170,6 +198,7 @@ class ObraCreate(ObraBase):
 
 class Obra(ObraBase):
     id: str
+    created_at: Optional[FechaUTC] = None
 
     class Config:
         from_attributes = True
@@ -191,6 +220,7 @@ class MedicamentoCreate(MedicamentoBase):
 class Medicamento(MedicamentoBase):
     id: str
     stock_actual: int
+    created_at: Optional[FechaUTC] = None
 
     class Config:
         from_attributes = True
@@ -214,6 +244,7 @@ class Kardex(KardexBase):
     # Los pone el servidor; por eso no estan en KardexCreate.
     usuario: Optional[str] = None
     atencion_id: Optional[str] = None
+    inspeccion_id: Optional[str] = None
     medicamento: Optional[Medicamento] = None
 
     @field_serializer("fecha")
@@ -242,6 +273,7 @@ class PersonalSaludCreate(PersonalSaludBase):
 
 class PersonalSalud(PersonalSaludBase):
     id: str
+    created_at: Optional[FechaUTC] = None
 
     class Config:
         from_attributes = True
@@ -333,8 +365,8 @@ class Atencion(AtencionBase):
     clasificacion: Optional[Clasificacion] = None
     personal_salud: Optional[PersonalSalud] = None
     medicamentos: List[AtencionMedicamento] = []
-    created_at: Optional[datetime] = None
-    updated_at: Optional[datetime] = None
+    created_at: Optional[FechaUTC] = None
+    updated_at: Optional[FechaUTC] = None
 
     class Config:
         from_attributes = True
@@ -370,8 +402,8 @@ class TipoBotiquinCreate(TipoBotiquinBase):
 class TipoBotiquin(TipoBotiquinBase):
     id: str
     insumos: List[TipoBotiquinInsumo] = []
-    created_at: Optional[datetime] = None
-    updated_at: Optional[datetime] = None
+    created_at: Optional[FechaUTC] = None
+    updated_at: Optional[FechaUTC] = None
 
     class Config:
         from_attributes = True
@@ -393,7 +425,7 @@ class BotiquinBase(BaseModel):
     placa: Optional[str] = None
     equipo: str
     estado: Optional[str] = "ACTIVO"
-    fecha_creacion: Optional[datetime] = None
+    fecha_creacion: Optional[FechaUTC] = None
 
 
 class BotiquinCreate(BotiquinBase):
@@ -409,10 +441,10 @@ class Botiquin(BotiquinBase):
     id: str
     empresa: Optional[Empresa] = None
     tipo_botiquin: Optional[TipoBotiquin] = None
-    created_at: Optional[datetime] = None
-    updated_at: Optional[datetime] = None
+    created_at: Optional[FechaUTC] = None
+    updated_at: Optional[FechaUTC] = None
     # Fecha de la última inspección no eliminada (calculada, no es columna de BD)
-    ultima_inspeccion: Optional[datetime] = None
+    ultima_inspeccion: Optional[FechaUTC] = None
 
     class Config:
         from_attributes = True
@@ -423,6 +455,8 @@ class BotiquinInspeccionInsumoBase(BaseModel):
     cantidad: int = 1
     estado: Optional[str] = "BUENO"
     reposicion: Optional[str] = "NO"
+    # Unidades que salen del almacen para reponer el insumo (ver botiquin.py).
+    cantidad_repuesta: Optional[int] = 0
 
 class BotiquinInspeccionInsumoCreate(BotiquinInspeccionInsumoBase):
     pass
@@ -452,7 +486,7 @@ def _parse_imagenes(v):
 
 class BotiquinInspeccionBase(BaseModel):
     botiquin_id: str
-    fecha: Optional[datetime] = None
+    fecha: Optional[FechaUTC] = None
     responsable_id: Optional[str] = None
     observaciones: Optional[str] = None
     imagenes: Optional[List[str]] = []
@@ -468,7 +502,7 @@ class BotiquinInspeccionCreate(BotiquinInspeccionBase):
 
 class BotiquinInspeccionUpdate(BaseModel):
     botiquin_id: Optional[str] = None
-    fecha: Optional[datetime] = None
+    fecha: Optional[FechaUTC] = None
     responsable_id: Optional[str] = None
     observaciones: Optional[str] = None
     imagenes: Optional[List[str]] = None
@@ -485,14 +519,14 @@ class BotiquinInspeccion(BaseModel):
     id: str
     codigo: Optional[str] = None
     botiquin_id: str
-    fecha: Optional[datetime] = None
+    fecha: Optional[FechaUTC] = None
     responsable_id: Optional[str] = None
     observaciones: Optional[str] = None
     imagenes: Optional[List[str]] = []
     botiquin: Optional[Botiquin] = None
     responsable: Optional[PersonalSalud] = None
     insumos: List[BotiquinInspeccionInsumo] = []
-    created_at: Optional[datetime] = None
+    created_at: Optional[FechaUTC] = None
 
     @field_validator('imagenes', mode='before')
     @classmethod

@@ -166,9 +166,15 @@ PREFIJOS_SOLO_API = ("/api", "/admin/", "/sync/", "/licencias/", "/auth/", "/med
 @app.exception_handler(404)
 async def manejar_404(request, exc):
     """Un 404 del API responde JSON; cualquier otra ruta cae en index.html,
-    porque el ruteo del frontend es del lado del navegador."""
-    if request.url.path.startswith(PREFIJOS_SOLO_API):
-        return JSONResponse({"detail": getattr(exc, "detail", "Not Found")}, status_code=404)
+    porque el ruteo del frontend es del lado del navegador.
+
+    Un 404 que lanza un endpoint («Inspección no encontrada») tambien es JSON
+    aunque la ruta no este en PREFIJOS_SOLO_API: antes salia index.html con
+    estado 200, y la pantalla tomaba como exito borrar o editar algo que ya no
+    existia. Solo la ruta inexistente trae el detalle generico «Not Found»."""
+    detalle = getattr(exc, "detail", "Not Found")
+    if request.url.path.startswith(PREFIJOS_SOLO_API) or detalle != "Not Found":
+        return JSONResponse({"detail": detalle}, status_code=404)
     return FileResponse(
         os.path.join(CARPETA_STATIC, "index.html"),
         headers={"Cache-Control": CACHE_INDEX},

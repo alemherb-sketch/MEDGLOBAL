@@ -13,7 +13,7 @@ from sqlalchemy.orm import joinedload, selectinload
 
 import models
 import schemas
-from dependencias import RequiereSesion, SesionDB, UsuarioActual
+from dependencias import Permiso, RequiereSesion, SesionDB, UsuarioActual
 from servicios import crud, stock
 
 router = APIRouter(dependencies=[RequiereSesion])
@@ -132,7 +132,7 @@ def _mover_stock(db, atencion, antes: Counter, despues: Counter, usuario: str,
         )
 
 
-@router.get("/atenciones/", response_model=List[schemas.Atencion], tags=["atenciones"])
+@router.get("/atenciones/", response_model=List[schemas.Atencion], tags=["atenciones"], dependencies=[Permiso("atenciones", "ver")])
 def listar_atenciones(db: SesionDB):
     consulta = _cargar_relaciones(
         db.query(models.Atencion).filter(models.Atencion.is_deleted == False)  # noqa: E712
@@ -140,7 +140,7 @@ def listar_atenciones(db: SesionDB):
     return consulta.order_by(models.Atencion.fecha.desc()).all()
 
 
-@router.post("/atenciones/", response_model=schemas.Atencion, tags=["atenciones"])
+@router.post("/atenciones/", response_model=schemas.Atencion, tags=["atenciones"], dependencies=[Permiso("atenciones", "crear")])
 def crear_atencion(atencion: schemas.AtencionCreate, db: SesionDB, usuario: UsuarioActual):
     datos = _normalizar(atencion.model_dump(exclude={"medicamentos"}))
 
@@ -166,7 +166,7 @@ def crear_atencion(atencion: schemas.AtencionCreate, db: SesionDB, usuario: Usua
     return fila
 
 
-@router.put("/atenciones/{id}", response_model=schemas.Atencion, tags=["atenciones"])
+@router.put("/atenciones/{id}", response_model=schemas.Atencion, tags=["atenciones"], dependencies=[Permiso("atenciones", "editar")])
 def editar_atencion(id: str, atencion: schemas.AtencionCreate, db: SesionDB, usuario: UsuarioActual):
     fila = crud.obtener_o_404(db, models.Atencion, id, "Atención no encontrada", solo_vigentes=True)
 
@@ -189,7 +189,7 @@ def editar_atencion(id: str, atencion: schemas.AtencionCreate, db: SesionDB, usu
     return fila
 
 
-@router.delete("/atenciones/{id}", tags=["atenciones"])
+@router.delete("/atenciones/{id}", tags=["atenciones"], dependencies=[Permiso("atenciones", "eliminar")])
 def borrar_atencion(id: str, db: SesionDB, usuario: UsuarioActual):
     """Anula la atencion y devuelve al almacen lo que se habia recetado.
 
@@ -207,7 +207,7 @@ def borrar_atencion(id: str, db: SesionDB, usuario: UsuarioActual):
 
 # --- Citas ------------------------------------------------------------------
 
-@router.get("/citas/", response_model=List[schemas.Cita], tags=["citas"])
+@router.get("/citas/", response_model=List[schemas.Cita], tags=["citas"], dependencies=[Permiso("atenciones", "ver")])
 def listar_citas(db: SesionDB):
     return (
         db.query(models.Cita)
@@ -221,7 +221,7 @@ def listar_citas(db: SesionDB):
     )
 
 
-@router.post("/citas/", response_model=schemas.Cita, tags=["citas"])
+@router.post("/citas/", response_model=schemas.Cita, tags=["citas"], dependencies=[Permiso("atenciones", "crear")])
 def crear_cita(cita: schemas.CitaCreate, db: SesionDB):
     fila = models.Cita(**cita.model_dump())
     db.add(fila)
@@ -230,7 +230,7 @@ def crear_cita(cita: schemas.CitaCreate, db: SesionDB):
     return fila
 
 
-@router.put("/citas/{id}", response_model=schemas.Cita, tags=["citas"])
+@router.put("/citas/{id}", response_model=schemas.Cita, tags=["citas"], dependencies=[Permiso("atenciones", "editar")])
 def editar_cita(id: str, cita: schemas.CitaCreate, db: SesionDB):
     fila = crud.obtener_o_404(db, models.Cita, id, "Cita no encontrada")
     crud.aplicar_campos(fila, cita.model_dump())
@@ -239,6 +239,6 @@ def editar_cita(id: str, cita: schemas.CitaCreate, db: SesionDB):
     return fila
 
 
-@router.delete("/citas/{id}", tags=["citas"])
+@router.delete("/citas/{id}", tags=["citas"], dependencies=[Permiso("atenciones", "eliminar")])
 def borrar_cita(id: str, db: SesionDB):
     return crud.borrado_logico(db, models.Cita, id, "Cita no encontrada", "Eliminada")

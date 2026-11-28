@@ -1,393 +1,376 @@
-import { useState, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Plus, Trash2, Edit2, ClipboardList, FileSpreadsheet, Pill, PackageX, AlertTriangle, CalendarX, Hourglass, Coins,
+} from 'lucide-react';
 import { apiFetch, apiJson, mensajeDeError } from '../api';
-import { Search, Plus, Trash2, Edit2, X, ClipboardList, TrendingUp, TrendingDown, FileSpreadsheet } from 'lucide-react';
+import { enRango, hayRango, RANGO_VACIO, ymdDeFecha } from '../fecha';
+import { usePermisos } from '../sesion';
+import FormModal, { camposVacios, limpiarTextos } from '../components/FormModal';
+import ResumenLista, { contarPor, formatoNumero, formatoSoles, TopLista } from '../components/ResumenLista';
+import { CampoBusqueda, FiltroFechas, PanelFiltros, Paginacion, paginar } from '../components/Filtros';
+import { FilaVacia, fechaSimple } from '../components/Celdas';
+import KardexProducto from '../components/KardexProducto';
 
-const TIPOS_MEDICAMENTO = ['MEDICAMENTO', 'INSUMO', 'OTROS'];
+const TIPOS = ['MEDICAMENTO', 'INSUMO', 'OTROS'];
+const PRESENTACIONES = ['AMPOLLA', 'CAJA', 'FRASCO', 'ROLLO', 'SOBRE', 'TABLETA', 'TUBO', 'UNIDAD'];
+// Mismo umbral que el resaltado en rojo de la columna Stock.
+const STOCK_MINIMO = 10;
+const DIAS_POR_VENCER = 90;
+
+const FORM_VACIO = {
+  id: null, codigo: '', nombre: '', presentacion: '', descripcion: '', tipo: 'MEDICAMENTO',
+  lote: '', fecha_vencimiento: '', costo_unitario: '',
+};
+const ETIQUETAS = {
+  nombre: 'Nombre', presentacion: 'Presentación', tipo: 'Tipo', lote: 'Lote',
+  fecha_vencimiento: 'Fecha de vencimiento', costo_unitario: 'Costo unitario', descripcion: 'Descripción',
+};
+
+const CAMPOS_FECHA = [
+  { valor: 'fecha_vencimiento', etiqueta: 'Fecha de vencimiento' },
+  { valor: 'created_at', etiqueta: 'Fecha de registro' },
+];
+const FILTROS_VACIOS = { search: '', tipo: '', stock: '', vencimiento: '', rango: RANGO_VACIO, campoFecha: 'fecha_vencimiento' };
+
+const hoyYmd = () => ymdDeFecha(new Date());
+const enDias = (dias) => { const d = new Date(); d.setDate(d.getDate() + dias); return ymdDeFecha(d); };
+
+/** 'AAAA-MM-DD' o '' (los Excel traen a veces texto suelto en el vencimiento). */
+const vencimientoYmd = (m) => (/^\d{4}-\d{2}-\d{2}$/.test(m.fecha_vencimiento || '') ? m.fecha_vencimiento : '');
+
+function estadoVencimiento(m, hoy, limite) {
+  const v = vencimientoYmd(m);
+  if (!v) return 'sin_fecha';
+  if (v < hoy) return 'vencido';
+  if (v <= limite) return 'por_vencer';
+  return 'vigente';
+}
 
 const Medicamentos = () => {
+  const permisos = usePermisos('medicamentos');
   const [medicamentos, setMedicamentos] = useState([]);
-  const [modalType, setModalType] = useState(null); // 'med', 'edit_med', 'kardex'
-  const [newMed, setNewMed] = useState({ id: null, codigo: '', nombre: '', presentacion: '', descripcion: '', tipo: 'MEDICAMENTO', lote: '', fecha_vencimiento: '', costo_unitario: 0.0 });
-  const [filters, setFilters] = useState({ search: '' });
-  const [isImporting, setIsImporting] = useState(false);
-  const fileInputRef = useRef(null);
+  const [cargando, setCargando] = useState(true);
+  const [filtros, setFiltros] = useState(FILTROS_VACIOS);
   const [page, setPage] = useState(0);
-  const PAGE_SIZE = 20;
+  const [form, setForm] = useState(null);
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState('');
+  const [kardexDe, setKardexDe] = useState(null);
+  const [importando, setImportando] = useState(false);
+  const fileInputRef = useRef(null);
 
-  const [selectedKardexMed, setSelectedKardexMed] = useState(null);
-  const [kardexData, setKardexData] = useState([]);
-
-  const fetchMedicamentos = () => {
+  const cargar = useCallback(() => {
+    setCargando(true);
     apiJson('/medicamentos/')
-      .then(data => setMedicamentos(data));
-  };
-
-  useEffect(() => {
-    fetchMedicamentos();
+      .then(data => setMedicamentos(data || []))
+      .catch(() => setMedicamentos([]))
+      .finally(() => setCargando(false));
   }, []);
 
-  const handleAddMed = (e) => {
-    e.preventDefault();
-    const isEditing = newMed.id !== null;
-    const url = isEditing ? `/medicamentos/${newMed.id}` : '/medicamentos/';
-    const method = isEditing ? 'PUT' : 'POST';
+  useEffect(() => { cargar(); }, [cargar]);
 
-    const dataToSend = { ...newMed };
-    delete dataToSend.id;
-    delete dataToSend.stock_actual; // shouldn't update stock via this endpoint
+  const cambiarFiltros = (cambios) => { setFiltros(prev => ({ ...prev, ...cambios })); setPage(0); };
 
-    apiFetch(url, {
-      method,
-      body: JSON.stringify(dataToSend)
-    }).then(async res => {
-      if (!res.ok) {
-        const err = await mensajeDeError(res);
-        throw new Error(err);
-      }
-      fetchMedicamentos();
-      closeModal();
-    }).catch(err => {
-      alert("Error al guardar: " + err.message);
+  const hoy = hoyYmd();
+  const limiteVencer = enDias(DIAS_POR_VENCER);
+
+  const filtrados = useMemo(() => {
+    const q = filtros.search.trim().toLowerCase();
+    return medicamentos.filter(m => {
+      if (q && !`${m.codigo || ''} ${m.nombre} ${m.presentacion} ${m.tipo || ''} ${m.lote || ''}`.toLowerCase().includes(q)) return false;
+      if (filtros.tipo && (m.tipo || 'MEDICAMENTO') !== filtros.tipo) return false;
+      const stock = m.stock_actual || 0;
+      if (filtros.stock === 'sin' && stock > 0) return false;
+      if (filtros.stock === 'bajo' && (stock === 0 || stock > STOCK_MINIMO)) return false;
+      if (filtros.stock === 'normal' && stock <= STOCK_MINIMO) return false;
+      if (filtros.vencimiento && estadoVencimiento(m, hoy, limiteVencer) !== filtros.vencimiento) return false;
+      return enRango(filtros.campoFecha === 'fecha_vencimiento' ? vencimientoYmd(m) : m.created_at, filtros.rango);
     });
+  }, [medicamentos, filtros, hoy, limiteVencer]);
+
+  const resumen = useMemo(() => ({
+    total: filtrados.length,
+    sinStock: filtrados.filter(m => (m.stock_actual || 0) === 0).length,
+    stockBajo: filtrados.filter(m => (m.stock_actual || 0) > 0 && (m.stock_actual || 0) <= STOCK_MINIMO).length,
+    vencidos: filtrados.filter(m => estadoVencimiento(m, hoy, limiteVencer) === 'vencido').length,
+    porVencer: filtrados.filter(m => estadoVencimiento(m, hoy, limiteVencer) === 'por_vencer').length,
+    valor: filtrados.reduce((s, m) => s + (m.stock_actual || 0) * (m.costo_unitario || 0), 0),
+    porTipo: contarPor(filtrados, m => m.tipo || 'MEDICAMENTO'),
+    masValor: filtrados
+      .map(m => ({ nombre: m.nombre, valor: (m.stock_actual || 0) * (m.costo_unitario || 0) }))
+      .filter(x => x.valor > 0)
+      .sort((a, b) => b.valor - a.valor),
+  }), [filtrados, hoy, limiteVencer]);
+
+  const pagina = paginar(filtrados, page);
+
+  const abrir = (m = null) => {
+    setError('');
+    setForm(m ? {
+      id: m.id, codigo: m.codigo || '', nombre: m.nombre || '', presentacion: m.presentacion || '',
+      descripcion: m.descripcion || '', tipo: m.tipo || 'MEDICAMENTO', lote: m.lote || '',
+      fecha_vencimiento: vencimientoYmd(m), costo_unitario: m.costo_unitario ?? '',
+    } : { ...FORM_VACIO });
   };
 
-  const handleDeleteMed = (id) => {
-    if (window.confirm('¿Eliminar medicamento del catálogo?')) {
-      apiFetch(`/medicamentos/${id}`, { method: 'DELETE' })
-        .then(() => fetchMedicamentos());
+  const guardar = async () => {
+    const datos = limpiarTextos({ ...form, costo_unitario: String(form.costo_unitario ?? '') });
+    const faltan = camposVacios(datos, ETIQUETAS);
+    if (faltan) { setError(faltan); return; }
+    const costo = Number(datos.costo_unitario);
+    if (Number.isNaN(costo) || costo < 0) { setError('El costo unitario debe ser un número mayor o igual a cero.'); return; }
+    const { id, ...cuerpo } = datos;
+    cuerpo.costo_unitario = costo;
+    // El codigo lo asigna el servidor (MED-0001) al crear; al editar se conserva.
+    if (!id) delete cuerpo.codigo;
+    setGuardando(true);
+    setError('');
+    try {
+      const res = await apiFetch(id ? `/medicamentos/${id}` : '/medicamentos/', {
+        method: id ? 'PUT' : 'POST',
+        body: JSON.stringify(cuerpo),
+      });
+      if (!res.ok) throw new Error(await mensajeDeError(res));
+      setForm(null);
+      cargar();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setGuardando(false);
     }
   };
 
-  const openModal = (type, data = null) => {
-    setModalType(type);
-    if (type === 'med') {
-      setNewMed({ id: null, codigo: '', nombre: '', presentacion: '', descripcion: '', tipo: 'MEDICAMENTO', lote: '', fecha_vencimiento: '', costo_unitario: 0.0 });
-    } else if (type === 'edit_med') {
-      setNewMed(data);
-    } else if (type === 'kardex') {
-      setSelectedKardexMed(data);
-      apiJson(`/kardex/${data.id}`)
-        .then(kData => setKardexData(kData));
-    }
+  const eliminar = async (m) => {
+    if (!window.confirm(`¿Eliminar «${m.nombre}» del catálogo?`)) return;
+    const res = await apiFetch(`/medicamentos/${m.id}`, { method: 'DELETE' });
+    if (!res.ok) { alert(await mensajeDeError(res)); return; }
+    cargar();
   };
 
-  const closeModal = () => {
-    setModalType(null);
-    setSelectedKardexMed(null);
-    setKardexData([]);
-  };
-
-  const handleImport = (e) => {
+  const importar = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
-
-    setIsImporting(true);
-    const formData = new FormData();
-    formData.append('file', file);
-
-    apiFetch('/medicamentos/importar/', {
-      method: 'POST',
-      body: formData
-    })
-    .then(async res => {
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.detail || "Error desconocido del servidor");
-      }
-      return data;
-    })
-    .then(data => {
-      setIsImporting(false);
-      alert(data.message || "Importación completada");
-      fetchMedicamentos();
+    setImportando(true);
+    const datos = new FormData();
+    datos.append('file', file);
+    try {
+      const res = await apiFetch('/medicamentos/importar/', { method: 'POST', body: datos });
+      if (!res.ok) throw new Error(await mensajeDeError(res));
+      alert((await res.json()).message || 'Importación completada');
+      cargar();
+    } catch (err) {
+      alert('Error en la importación: ' + err.message);
+    } finally {
+      setImportando(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
-    })
-    .catch(err => {
-      setIsImporting(false);
-      alert("Error en la importación: " + err.message);
-      if (fileInputRef.current) fileInputRef.current.value = '';
-    });
+    }
   };
 
-  const filteredMedicamentos = medicamentos.filter(m =>
-    ((m.codigo || '') + ' ' + m.nombre + ' ' + m.presentacion + ' ' + (m.tipo || '') + ' ' + (m.lote || '')).toLowerCase().includes(filters.search.toLowerCase())
-  );
-
-  const totalPages = Math.max(1, Math.ceil(filteredMedicamentos.length / PAGE_SIZE));
-  const pageSafe = Math.min(page, totalPages - 1);
-  const paginatedMedicamentos = filteredMedicamentos.slice(pageSafe * PAGE_SIZE, (pageSafe + 1) * PAGE_SIZE);
+  const hayFiltros = Boolean(filtros.search || filtros.tipo || filtros.stock || filtros.vencimiento || hayRango(filtros.rango));
+  const set = (campo) => (e) => setForm({ ...form, [campo]: e.target.value });
+  const presentaciones = form && form.presentacion && !PRESENTACIONES.includes(form.presentacion)
+    ? [...PRESENTACIONES, form.presentacion] : PRESENTACIONES;
 
   return (
     <div>
-      <div className="flex justify-between items-center mb-4">
-        <h1>Catálogo de Medicamentos y Almacén</h1>
-        <div style={{display: 'flex', gap: '10px'}}>
-          <input
-            type="file"
-            accept=".xlsx, .xls"
-            style={{display: 'none'}}
-            ref={fileInputRef}
-            onChange={handleImport}
-          />
-          <button className="btn btn-secondary" onClick={() => fileInputRef.current?.click()} disabled={isImporting}>
-            {isImporting ? <span className="spinner"></span> : <FileSpreadsheet size={18} style={{marginRight: '8px'}} />}
-            Importar Excel
-          </button>
-          <button className="btn btn-primary" onClick={() => openModal('med')}>
-            <Plus size={18} style={{marginRight: '8px'}} /> Nuevo Medicamento
-          </button>
+      <div className="page-header">
+        <div>
+          <h1>Catálogo de Medicamentos</h1>
+          <p>Farmacia · productos, insumos, lotes y stock disponible</p>
         </div>
-      </div>
-      
-      <div className="glass-panel">
-        <div className="filter-bar">
-          <div className="form-group mb-0" style={{flex: 1}}>
-            <div style={{position: 'relative'}}>
-              <Search size={18} style={{position: 'absolute', top: '14px', left: '14px', color: 'var(--text-muted)'}} />
-              <input
-                className="form-control search-input"
-                style={{paddingLeft: '40px'}}
-                placeholder="Buscar por código, nombre o presentación..."
-                value={filters.search}
-                onChange={e => { setFilters({...filters, search: e.target.value}); setPage(0); }}
-              />
-            </div>
-          </div>
-          <div style={{color: 'var(--text-muted)', fontSize: '0.9rem', display: 'flex', alignItems: 'center'}}>
-            Total: {filteredMedicamentos.length} registros
-          </div>
-        </div>
-
-        <div className="table-container">
-          <table className="table table-compact" style={{tableLayout: 'fixed'}}>
-            <thead>
-              <tr>
-                <th style={{width: '75px'}} title="Código">Cód.</th>
-                <th>Nombre</th>
-                <th style={{width: '110px'}}>Tipo</th>
-                <th style={{width: '85px'}} title="Presentación">Present.</th>
-                <th style={{width: '150px'}} title="Lote / Vencimiento">Lote / Venc.</th>
-                <th style={{width: '80px', textAlign: 'right'}} title="Costo Unitario">P. Unit.</th>
-                <th style={{width: '65px', textAlign: 'right'}}>Stock</th>
-                <th style={{width: '90px', textAlign: 'right'}} title="Acciones">Acc.</th>
-              </tr>
-            </thead>
-            <tbody>
-              {paginatedMedicamentos.map(m => (
-                <tr key={m.id}>
-                  <td style={{whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'}} title={m.codigo}><span style={{fontWeight: 'bold', color: 'var(--primary-color)'}}>{m.codigo}</span></td>
-                  <td style={{overflow: 'hidden'}}>
-                    <div style={{overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}} title={m.nombre}>{m.nombre}</div>
-                    {m.descripcion && (
-                      <div className="text-muted" title={m.descripcion} style={{fontSize: '0.8rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}}>
-                        {m.descripcion}
-                      </div>
-                    )}
-                  </td>
-                  <td style={{whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'}} title={m.tipo || 'MEDICAMENTO'}>{m.tipo || 'MEDICAMENTO'}</td>
-                  <td style={{whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'}} title={m.presentacion}>{m.presentacion}</td>
-                  <td style={{fontSize: '0.8rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'}}>
-                    {m.lote && <div>Lote: {m.lote}</div>}
-                    {m.fecha_vencimiento ? (
-                      <div className="text-muted">Vence: {m.fecha_vencimiento}</div>
-                    ) : (!m.lote && <span className="text-muted">—</span>)}
-                  </td>
-                  <td style={{whiteSpace: 'nowrap', textAlign: 'right'}}>S/ {Number(m.costo_unitario || 0).toFixed(2)}</td>
-                  <td style={{textAlign: 'right'}}>
-                    <span style={{
-                      display: 'inline-block',
-                      padding: '3px 8px',
-                      borderRadius: '12px',
-                      whiteSpace: 'nowrap',
-                      background: m.stock_actual <= 10 ? 'rgba(239, 68, 68, 0.1)' : 'rgba(34, 197, 94, 0.1)',
-                      color: m.stock_actual <= 10 ? 'var(--danger-color)' : '#16a34a',
-                      fontWeight: 'bold',
-                      fontSize: '0.85rem'
-                    }}>
-                      {m.stock_actual}
-                    </span>
-                  </td>
-                  <td style={{textAlign: 'right', whiteSpace: 'nowrap'}}>
-                    <button className="action-btn view" style={{color: '#3b82f6', marginRight: '5px'}} onClick={() => openModal('kardex', m)} title="Ver Movimientos (Kardex)">
-                      <ClipboardList size={16} />
-                    </button>
-                    <button className="action-btn edit" onClick={() => openModal('edit_med', m)} title="Editar"><Edit2 size={16} /></button>
-                    <button className="action-btn delete" onClick={() => handleDeleteMed(m.id)} title="Eliminar"><Trash2 size={16} /></button>
-                  </td>
-                </tr>
-              ))}
-              {filteredMedicamentos.length === 0 && (
-                <tr>
-                  <td colSpan="8" className="text-center text-muted py-4">No se encontraron medicamentos</td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-
-          {filteredMedicamentos.length > PAGE_SIZE && (
-            <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '15px', borderTop: '1px solid var(--border-color)'}}>
-              <button
-                className="btn btn-secondary"
-                onClick={() => setPage(p => Math.max(0, p - 1))}
-                disabled={pageSafe === 0}
-              >
-                Anterior
+        <div className="page-header-acciones">
+          {permisos.crear && (
+            <>
+              <input type="file" accept=".xlsx, .xls" style={{ display: 'none' }} ref={fileInputRef} onChange={importar} />
+              <button type="button" className="btn btn-secondary" onClick={() => fileInputRef.current?.click()} disabled={importando}>
+                <FileSpreadsheet size={18} /> {importando ? 'Importando…' : 'Importar Excel'}
               </button>
-              <span style={{fontSize: '0.9rem', color: 'var(--text-muted)'}}>
-                Página {pageSafe + 1} de {totalPages}
-              </span>
-              <button
-                className="btn btn-secondary"
-                onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}
-                disabled={pageSafe >= totalPages - 1}
-              >
-                Siguiente
+              <button type="button" className="btn btn-primary" onClick={() => abrir()}>
+                <Plus size={18} /> Nuevo producto
               </button>
-            </div>
+            </>
           )}
         </div>
       </div>
 
-      {/* CRUD Modal */}
-      {(modalType === 'med' || modalType === 'edit_med') && (
-        <div className="modal-overlay">
-          <div className="modal-content">
-            <div className="modal-header">
-              <h3>{modalType === 'edit_med' ? 'Editar Medicamento' : 'Nuevo Medicamento'}</h3>
-              <button className="close-btn" onClick={closeModal}><X size={24} /></button>
+      <ResumenLista
+        id="medicamentos"
+        titulo="Dashboard del catálogo"
+        items={[
+          { etiqueta: 'Productos', valor: formatoNumero(resumen.total), icono: Pill },
+          {
+            etiqueta: 'Sin stock', valor: formatoNumero(resumen.sinStock), icono: PackageX,
+            tono: resumen.sinStock ? 'peligro' : 'exito', onClick: () => cambiarFiltros({ stock: 'sin' }),
+          },
+          {
+            etiqueta: `Stock bajo (≤ ${STOCK_MINIMO})`, valor: formatoNumero(resumen.stockBajo), icono: AlertTriangle,
+            tono: resumen.stockBajo ? 'alerta' : 'exito', onClick: () => cambiarFiltros({ stock: 'bajo' }),
+          },
+          {
+            etiqueta: 'Vencidos', valor: formatoNumero(resumen.vencidos), icono: CalendarX,
+            tono: resumen.vencidos ? 'peligro' : 'exito', onClick: () => cambiarFiltros({ vencimiento: 'vencido' }),
+          },
+          {
+            etiqueta: `Vencen en ${DIAS_POR_VENCER} días`, valor: formatoNumero(resumen.porVencer), icono: Hourglass,
+            tono: resumen.porVencer ? 'alerta' : 'exito', onClick: () => cambiarFiltros({ vencimiento: 'por_vencer' }),
+          },
+          { etiqueta: 'Valor del inventario', valor: formatoSoles(resumen.valor), icono: Coins, tono: 'violeta', detalle: 'Stock × costo unitario' },
+        ]}
+      >
+        <TopLista titulo="Productos por tipo" datos={resumen.porTipo} />
+        <TopLista titulo="Mayor valor en stock" datos={resumen.masValor} formato={formatoSoles} />
+      </ResumenLista>
+
+      <PanelFiltros
+        total={`${formatoNumero(filtrados.length)} de ${formatoNumero(medicamentos.length)}`}
+        hayFiltros={hayFiltros}
+        onLimpiar={() => { setFiltros(FILTROS_VACIOS); setPage(0); }}
+      >
+        <CampoBusqueda valor={filtros.search} placeholder="Código, nombre, presentación o lote..." onChange={search => cambiarFiltros({ search })} />
+        <div className="form-group filtro-campo">
+          <label className="form-label">Tipo</label>
+          <select className="form-control" value={filtros.tipo} onChange={e => cambiarFiltros({ tipo: e.target.value })}>
+            <option value="">Todos</option>
+            {TIPOS.map(t => <option key={t} value={t}>{t}</option>)}
+          </select>
+        </div>
+        <div className="form-group filtro-campo">
+          <label className="form-label">Stock</label>
+          <select className="form-control" value={filtros.stock} onChange={e => cambiarFiltros({ stock: e.target.value })}>
+            <option value="">Todos</option>
+            <option value="sin">Sin stock</option>
+            <option value="bajo">Stock bajo</option>
+            <option value="normal">Stock normal</option>
+          </select>
+        </div>
+        <div className="form-group filtro-campo">
+          <label className="form-label">Vencimiento</label>
+          <select className="form-control" value={filtros.vencimiento} onChange={e => cambiarFiltros({ vencimiento: e.target.value })}>
+            <option value="">Todos</option>
+            <option value="vencido">Vencidos</option>
+            <option value="por_vencer">Por vencer ({DIAS_POR_VENCER} días)</option>
+            <option value="vigente">Vigentes</option>
+            <option value="sin_fecha">Sin fecha</option>
+          </select>
+        </div>
+        <FiltroFechas
+          valor={filtros.rango}
+          onChange={rango => cambiarFiltros({ rango })}
+          campos={CAMPOS_FECHA}
+          campo={filtros.campoFecha}
+          onCampoChange={campoFecha => cambiarFiltros({ campoFecha })}
+        />
+      </PanelFiltros>
+
+      <div className="glass-panel panel-tabla">
+        <div className="table-container">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Código</th>
+                <th>Producto</th>
+                <th>Tipo</th>
+                <th>Presentación</th>
+                <th>Lote / vence</th>
+                <th className="col-num">P. unit.</th>
+                <th className="col-num">Stock</th>
+                <th className="col-acciones">Acciones</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(cargando || pagina.filas.length === 0) && (
+                <FilaVacia columnas={8} cargando={cargando} texto="No se encontraron productos." />
+              )}
+              {pagina.filas.map(m => {
+                const venc = estadoVencimiento(m, hoy, limiteVencer);
+                const stock = m.stock_actual || 0;
+                return (
+                  <tr key={m.id}>
+                    <td className="col-codigo">{m.codigo}</td>
+                    <td className="col-texto-largo">
+                      {m.nombre}
+                      {m.descripcion && <span className="celda-secundaria">{m.descripcion}</span>}
+                    </td>
+                    <td className="nowrap">{m.tipo || 'MEDICAMENTO'}</td>
+                    <td>{m.presentacion}</td>
+                    <td>
+                      {m.lote ? `Lote ${m.lote}` : <span className="text-muted">Sin lote</span>}
+                      <span className={`celda-secundaria ${venc === 'vencido' ? 'text-danger' : venc === 'por_vencer' ? 'text-warning' : ''}`}>
+                        {m.fecha_vencimiento ? `Vence ${vencimientoYmd(m) ? fechaSimple(m.fecha_vencimiento) : m.fecha_vencimiento}` : 'Sin vencimiento'}
+                        {venc === 'vencido' && ' · vencido'}
+                      </span>
+                    </td>
+                    <td className="col-num">S/ {Number(m.costo_unitario || 0).toFixed(2)}</td>
+                    <td className="col-num">
+                      <span className={`etiqueta-estado ${stock === 0 ? 'etiqueta-estado--peligro' : stock <= STOCK_MINIMO ? 'etiqueta-estado--alerta' : 'etiqueta-estado--exito'}`}>
+                        {stock}
+                      </span>
+                    </td>
+                    <td className="col-acciones">
+                      <div className="acciones-fila">
+                        <button type="button" className="action-btn view" title="Ver movimientos (kardex)" onClick={() => setKardexDe(m)}><ClipboardList size={16} /></button>
+                        {permisos.editar && <button type="button" className="action-btn edit" title="Editar" onClick={() => abrir(m)}><Edit2 size={16} /></button>}
+                        {permisos.eliminar && <button type="button" className="action-btn delete" title="Eliminar" onClick={() => eliminar(m)}><Trash2 size={16} /></button>}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <Paginacion pagina={pagina.pagina} totalPaginas={pagina.totalPaginas} onCambiar={setPage} total={filtrados.length} unidad="productos" />
+      </div>
+
+      {form && (
+        <FormModal
+          titulo={form.id ? 'Editar producto' : 'Nuevo producto'}
+          subtitulo={form.id ? `Código ${form.codigo}` : 'El código (MED-0001) se asigna al guardar. El stock se mueve desde Almacén / Kardex.'}
+          onCerrar={() => !guardando && setForm(null)}
+          onSubmit={guardar}
+          guardando={guardando}
+          error={error}
+          ancho={720}
+        >
+          <div className="form-grid">
+            <div className="form-group span-todo">
+              <label className="form-label">Nombre</label>
+              <input required maxLength={150} className="form-control" value={form.nombre} onChange={set('nombre')} />
             </div>
-            <div className="modal-body">
-              <form onSubmit={handleAddMed}>
-                <div className="grid grid-cols-2">
-                  {newMed.id && (
-                    <div className="form-group">
-                      <label className="form-label">Código</label>
-                      <input readOnly disabled className="form-control" value={newMed.codigo || ''} style={{opacity: 0.7}} />
-                    </div>
-                  )}
-                  <div className="form-group" style={{gridColumn: newMed.id ? 'span 1' : 'span 2'}}>
-                    <label className="form-label">Nombre</label>
-                    <input required className="form-control" value={newMed.nombre} onChange={e => setNewMed({...newMed, nombre: e.target.value})} />
-                  </div>
-                </div>
-                <div className="grid grid-cols-2">
-                  <div className="form-group">
-                    <label className="form-label">Presentación</label>
-                    <select required className="form-control" value={newMed.presentacion} onChange={e => setNewMed({...newMed, presentacion: e.target.value})}>
-                      <option value="">Seleccione...</option>
-                      <option value="FRASCO">FRASCO</option>
-                      <option value="ROLLO">ROLLO</option>
-                      <option value="TABLETA">TABLETA</option>
-                      <option value="UNIDAD">UNIDAD</option>
-                      <option value="AMPOLLA">AMPOLLA</option>
-                      <option value="TUBO">TUBO</option>
-                      <option value="SOBRE">SOBRE</option>
-                      <option value="CAJA">CAJA</option>
-                    </select>
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Tipo</label>
-                    <select required className="form-control" value={newMed.tipo || 'MEDICAMENTO'} onChange={e => setNewMed({...newMed, tipo: e.target.value})}>
-                      {TIPOS_MEDICAMENTO.map(t => <option key={t} value={t}>{t}</option>)}
-                    </select>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2">
-                  <div className="form-group">
-                    <label className="form-label">Lote</label>
-                    <input className="form-control" value={newMed.lote || ''} onChange={e => setNewMed({...newMed, lote: e.target.value})} />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Fecha de Vencimiento</label>
-                    <input type="date" className="form-control" value={newMed.fecha_vencimiento || ''} onChange={e => setNewMed({...newMed, fecha_vencimiento: e.target.value})} />
-                  </div>
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Costo Unitario (S/)</label>
-                  <input type="number" step="0.01" min="0" required className="form-control" value={newMed.costo_unitario || 0} onChange={e => setNewMed({...newMed, costo_unitario: parseFloat(e.target.value) || 0})} />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Descripción</label>
-                  <textarea className="form-control" value={newMed.descripcion || ''} onChange={e => setNewMed({...newMed, descripcion: e.target.value})} />
-                </div>
-                <div style={{display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '24px'}}>
-                  <button type="button" className="btn btn-secondary" onClick={closeModal}>Cancelar</button>
-                  <button type="submit" className="btn btn-primary">Guardar</button>
-                </div>
-              </form>
+            <div className="form-group">
+              <label className="form-label">Presentación</label>
+              <select required className="form-control" value={form.presentacion} onChange={set('presentacion')}>
+                <option value="">Seleccione...</option>
+                {presentaciones.map(p => <option key={p} value={p}>{p}</option>)}
+              </select>
+            </div>
+            <div className="form-group">
+              <label className="form-label">Tipo</label>
+              <select required className="form-control" value={form.tipo} onChange={set('tipo')}>
+                {TIPOS.map(t => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </div>
+            <div className="form-group">
+              <label className="form-label">Lote</label>
+              <input required maxLength={50} className="form-control" value={form.lote} onChange={set('lote')} />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Fecha de vencimiento</label>
+              <input required type="date" className="form-control" value={form.fecha_vencimiento} onChange={set('fecha_vencimiento')} />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Costo unitario (S/)</label>
+              <input required type="number" step="0.01" min="0" className="form-control" value={form.costo_unitario} onChange={set('costo_unitario')} />
+            </div>
+            <div className="form-group span-todo">
+              <label className="form-label">Descripción</label>
+              <textarea required rows={2} className="form-control" value={form.descripcion} onChange={set('descripcion')} />
             </div>
           </div>
-        </div>
+        </FormModal>
       )}
 
-      {/* Kardex Modal */}
-      {modalType === 'kardex' && selectedKardexMed && (
-        <div className="modal-overlay" style={{padding: '20px 0'}}>
-          <div className="modal-content" style={{maxWidth: '700px', maxHeight: '90vh', overflowY: 'auto'}}>
-            <div className="modal-header" style={{position: 'sticky', top: 0, zIndex: 10, background: 'var(--surface-color)'}}>
-              <div>
-                <h3 style={{marginBottom: '4px'}}>Kardex Físico - Valorizado</h3>
-                <div style={{fontSize: '0.9rem', color: 'var(--text-muted)'}}>
-                  {selectedKardexMed.codigo} | {selectedKardexMed.nombre} ({selectedKardexMed.presentacion})
-                </div>
-              </div>
-              <button className="close-btn" onClick={closeModal}><X size={24} /></button>
-            </div>
-            
-            <div className="modal-body" style={{paddingTop: '20px'}}>
-              <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', padding: '15px', background: 'var(--background-color)', borderRadius: '8px'}}>
-                <div>
-                  <span className="text-muted" style={{display: 'block', fontSize: '0.8rem', textTransform: 'uppercase', letterSpacing: '1px'}}>Stock Actual</span>
-                  <span style={{fontSize: '2rem', fontWeight: 'bold', color: 'var(--primary-color)'}}>{selectedKardexMed.stock_actual}</span>
-                  <span style={{marginLeft: '8px', color: 'var(--text-muted)'}}>unidades</span>
-                </div>
-              </div>
-
-              <div className="table-container">
-                <table className="table" style={{fontSize: '0.9rem'}}>
-                  <thead>
-                    <tr>
-                      <th>Fecha de Movimiento</th>
-                      <th>Tipo</th>
-                      <th>Observación</th>
-                      <th style={{textAlign: 'right'}}>Cantidad</th>
-                      <th style={{textAlign: 'right'}}>Saldo Restante</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {kardexData.map((k, index) => (
-                      <tr key={index}>
-                        <td>
-                          {new Date(k.fecha).toLocaleDateString()} <span className="text-muted" style={{fontSize: '0.8rem'}}>{new Date(k.fecha).toLocaleTimeString().substring(0,5)}</span>
-                        </td>
-                        <td>
-                          {k.tipo_movimiento === 'INGRESO' ? (
-                            <span style={{color: '#16a34a', display: 'flex', alignItems: 'center', gap: '4px', fontWeight: '500'}}><TrendingUp size={14}/> INGRESO</span>
-                          ) : (
-                            <span style={{color: 'var(--danger-color)', display: 'flex', alignItems: 'center', gap: '4px', fontWeight: '500'}}><TrendingDown size={14}/> SALIDA</span>
-                          )}
-                        </td>
-                        <td>{k.observacion || '—'}</td>
-                        <td style={{textAlign: 'right', fontWeight: 'bold', color: k.tipo_movimiento === 'INGRESO' ? '#16a34a' : 'var(--danger-color)'}}>
-                          {k.tipo_movimiento === 'INGRESO' ? '+' : '-'}{k.cantidad}
-                        </td>
-                        <td style={{textAlign: 'right', fontWeight: 'bold'}}>{k.saldo}</td>
-                      </tr>
-                    ))}
-                    {kardexData.length === 0 && (
-                      <tr>
-                        <td colSpan="5" className="text-center text-muted py-4">No hay movimientos registrados para este medicamento.</td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-            </div>
-          </div>
-        </div>
-      )}
-
+      {kardexDe && <KardexProducto medicamento={kardexDe} onCerrar={() => setKardexDe(null)} />}
     </div>
   );
 };

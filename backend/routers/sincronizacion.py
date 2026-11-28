@@ -163,12 +163,16 @@ def _insumos_de_inspeccion(db, inspeccion, insumos) -> None:
         reposicion = (item.get("reposicion") or "NO").upper()
         if reposicion not in ("SI", "NO"):
             reposicion = "NO"
+        # cantidad_repuesta se guarda pero NO mueve stock aca, por lo mismo que
+        # una atencion sincronizada: la salida ya viaja como su propia fila de
+        # kardex (ver _kardex_nuevo).
         db.add(models.BotiquinInspeccionInsumo(
             inspeccion_id=inspeccion.id,
             medicamento_id=item["medicamento_id"],
             cantidad=max(1, int(item.get("cantidad") or 1)),
             estado=estado_insumo,
             reposicion=reposicion,
+            cantidad_repuesta=max(0, int(item.get("cantidad_repuesta") or 0)),
         ))
 
 
