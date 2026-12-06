@@ -281,6 +281,8 @@ const InspeccionBotiquin = () => {
       if (repFiltros.productos.length) params.append('medicamento_id', repFiltros.productos.join(','));
       if (repFiltros.rango.desde) params.append('fecha_inicio', repFiltros.rango.desde);
       if (repFiltros.rango.hasta) params.append('fecha_fin', repFiltros.rango.hasta);
+      // El servidor guarda UTC: los dias del reporte son los de esta PC.
+      params.append('desfase_utc', String(-new Date().getTimezoneOffset()));
       setReporte(await apiJson(`/reportes/consumo-insumos-botiquin?${params.toString()}`));
     } catch {
       setReporte({ rango_fechas: [], insumos: [], totales: { sub_total: 0, igv: 0, total: 0 } });
@@ -298,7 +300,10 @@ const InspeccionBotiquin = () => {
       const cantidad = ins.consumos?.[fecha] || 0;
       if (!cantidad) return;
       const precio = Number(ins.precio_und || 0);
-      filas.push({ clave: `${fecha}|${ins.id}`, fecha, codigo: ins.codigo, nombre: ins.nombre, presentacion: ins.presentacion, cantidad, precio, total: Math.round(cantidad * precio * 100) / 100 });
+      // Con un solo botiquin la cantidad ya esta en su columna.
+      const detalle = ins.botiquines?.[fecha] || [];
+      const botiquines = detalle.map(b => (detalle.length > 1 ? `${b.botiquin} (${b.cantidad})` : b.botiquin)).join(', ');
+      filas.push({ clave: `${fecha}|${ins.id}`, fecha, codigo: ins.codigo, nombre: ins.nombre, presentacion: ins.presentacion, botiquines, cantidad, precio, total: Math.round(cantidad * precio * 100) / 100 });
     }));
     return filas;
   }, [reporte]);
@@ -313,12 +318,12 @@ const InspeccionBotiquin = () => {
       ['Ubicación: ' + (repFiltros.ubicaciones.length ? repFiltros.ubicaciones.join(', ') : 'Todas')],
       ['Tipo equipo: ' + (repFiltros.tipos_equipo.length ? repFiltros.tipos_equipo.join(', ') : 'Todos')],
       [],
-      ['Fecha', 'Código', 'Insumo', 'Presentación', 'Cantidad', 'P. Unit.', 'Total (S/.)'],
-      ...filasReporte.map(f => [fechaSimple(f.fecha), f.codigo, f.nombre, f.presentacion, f.cantidad, f.precio, f.total]),
+      ['Fecha', 'Código', 'Insumo', 'Presentación', 'Botiquín', 'Cantidad', 'P. Unit.', 'Total (S/.)'],
+      ...filasReporte.map(f => [fechaSimple(f.fecha), f.codigo, f.nombre, f.presentacion, f.botiquines, f.cantidad, f.precio, f.total]),
       [],
-      ['', '', '', '', '', 'SUB TOTAL', reporte.totales.sub_total],
-      ['', '', '', '', '', 'IGV (18%)', reporte.totales.igv],
-      ['', '', '', '', '', 'TOTAL GENERAL', reporte.totales.total],
+      ['', '', '', '', '', '', 'SUB TOTAL', reporte.totales.sub_total],
+      ['', '', '', '', '', '', 'IGV (18%)', reporte.totales.igv],
+      ['', '', '', '', '', '', 'TOTAL GENERAL', reporte.totales.total],
     ];
     const libro = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(libro, XLSX.utils.aoa_to_sheet(aoa), 'Consumo Botiquín');
@@ -932,7 +937,11 @@ const InspeccionBotiquin = () => {
                       onChange={opts => setRepFiltros({ ...repFiltros, productos: (opts || []).map(o => o.value) })}
                       noOptionsMessage={() => 'Sin resultados'} />
             </div>
-            <FiltroFechas etiqueta="Fecha de inspección" valor={repFiltros.rango} onChange={rango => setRepFiltros({ ...repFiltros, rango })} />
+            <FiltroFechas etiqueta="Fecha de consumo" valor={repFiltros.rango} onChange={rango => setRepFiltros({ ...repFiltros, rango })} />
+            <p className="form-ayuda" style={{ gridColumn: '1 / -1' }}>
+              Consumo son las unidades que salieron del almacén para reponer botiquines, según el kardex.
+              La fecha es la de la inspección; en las reposiciones sin inspección, la de la salida.
+            </p>
           </PanelFiltros>
           <div className="glass-panel panel-tabla">
             <div className="table-container">
@@ -943,19 +952,21 @@ const InspeccionBotiquin = () => {
                     <th>Código</th>
                     <th>Insumo</th>
                     <th>Presentación</th>
+                    <th>Botiquín</th>
                     <th className="col-num">Cantidad</th>
                     <th className="col-num">P. unit. (S/)</th>
                     <th className="col-num">Total (S/)</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {(cargandoReporte || filasReporte.length === 0) && <FilaVacia columnas={7} cargando={cargandoReporte} texto="Sin consumo registrado para los filtros elegidos." />}
+                  {(cargandoReporte || filasReporte.length === 0) && <FilaVacia columnas={8} cargando={cargandoReporte} texto="Sin consumo registrado para los filtros elegidos." />}
                   {!cargandoReporte && filasReporte.map(f => (
                     <tr key={f.clave}>
                       <td className="col-fecha">{fechaSimple(f.fecha)}</td>
                       <td className="col-codigo">{f.codigo}</td>
                       <td className="col-texto">{f.nombre}</td>
                       <td>{f.presentacion}</td>
+                      <td className="col-texto">{f.botiquines}</td>
                       <td className="col-num">{f.cantidad}</td>
                       <td className="col-num">{f.precio.toFixed(2)}</td>
                       <td className="col-num">{f.total.toFixed(2)}</td>
@@ -964,9 +975,9 @@ const InspeccionBotiquin = () => {
                 </tbody>
                 {filasReporte.length > 0 && !cargandoReporte && (
                   <tfoot>
-                    <tr><td colSpan={6} className="col-num" style={{ fontWeight: 600 }}>Subtotal</td><td className="col-num">{Number(reporte.totales?.sub_total || 0).toFixed(2)}</td></tr>
-                    <tr><td colSpan={6} className="col-num" style={{ fontWeight: 600 }}>IGV (18%)</td><td className="col-num">{Number(reporte.totales?.igv || 0).toFixed(2)}</td></tr>
-                    <tr><td colSpan={6} className="col-num" style={{ fontWeight: 700 }}>Total general</td><td className="col-num" style={{ fontWeight: 700 }}>{Number(reporte.totales?.total || 0).toFixed(2)}</td></tr>
+                    <tr><td colSpan={7} className="col-num" style={{ fontWeight: 600 }}>Subtotal</td><td className="col-num">{Number(reporte.totales?.sub_total || 0).toFixed(2)}</td></tr>
+                    <tr><td colSpan={7} className="col-num" style={{ fontWeight: 600 }}>IGV (18%)</td><td className="col-num">{Number(reporte.totales?.igv || 0).toFixed(2)}</td></tr>
+                    <tr><td colSpan={7} className="col-num" style={{ fontWeight: 700 }}>Total general</td><td className="col-num" style={{ fontWeight: 700 }}>{Number(reporte.totales?.total || 0).toFixed(2)}</td></tr>
                   </tfoot>
                 )}
               </table>

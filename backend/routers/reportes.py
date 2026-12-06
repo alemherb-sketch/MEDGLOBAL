@@ -7,15 +7,18 @@ estos endpoints recorrian miles de atenciones leyendo `a.trabajador`,
 `a.empresa` y `a.medicamentos` de a una fila: cada acceso era una consulta
 nueva y el reporte tardaba mas cuanto mas datos habia.
 """
-from collections import defaultdict
+import re
+from collections import Counter, defaultdict
+from datetime import timedelta
 from typing import Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from sqlalchemy import func
 from sqlalchemy.orm import joinedload, selectinload
 
 import models
 from dependencias import Permiso, RequiereSesion, SesionDB
+from servicios.tiempo import instante_utc
 
 router = APIRouter(dependencies=[RequiereSesion])
 
@@ -512,6 +515,110 @@ def consumo_medicamentos(
     }
 
 
+# --- Consumo de insumos de botiquin -----------------------------------------
+#
+# Consumo es lo que SALIO DEL ALMACEN para un botiquin, y la fuente es el
+# kardex. El reporte sumaba `BotiquinInspeccionInsumo.cantidad`, que es la
+# dotacion (lo que el botiquin debe tener): revisar quince botiquines completos
+# figuraba como quince unidades consumidas.
+
+# Salidas de botiquin que no apuntan a una inspeccion: el boton «Reponer»
+# anterior solo dejaba este texto. Es la misma regla con la que el Almacen las
+# reconoce (origenDe en Almacen.jsx); el `_` cubre la «o» con o sin tilde.
+TEXTO_REPOSICION = "%reposici_n bot%"
+# «Reposición botiquín BMOV-CIA-13» -> BMOV-CIA-13. El codigo puede llevar
+# espacios; lo que sigue a « · » es el numero de inspeccion.
+BOTIQUIN_EN_TEXTO = re.compile(r"botiqu[ií]n\s+(.+?)(?:\s+·.*)?$", re.IGNORECASE)
+
+
+def _consumos_de_botiquin(db, medicamento_id, desde, hasta, desfase):
+    """Un consumo por inspeccion e insumo (o por salida suelta), ya neto.
+
+    De una inspeccion cuenta lo que salio menos lo que volvio al editarla o
+    anularla, en la fecha de la inspeccion; una salida suelta cuenta en la fecha
+    en que salio. `desde` y `hasta` son dias locales (AAAA-MM-DD)."""
+    momento = func.coalesce(models.BotiquinInspeccion.fecha, models.Kardex.fecha)
+    consulta = (
+        db.query(models.Kardex, models.BotiquinInspeccion, models.Medicamento)
+        .join(models.Medicamento, models.Medicamento.id == models.Kardex.medicamento_id)
+        .outerjoin(models.BotiquinInspeccion,
+                   models.BotiquinInspeccion.id == models.Kardex.inspeccion_id)
+        .filter(
+            models.Kardex.is_deleted == False,  # noqa: E712
+            models.Kardex.inspeccion_id.isnot(None)
+            | ((models.Kardex.tipo_movimiento == "SALIDA")
+               & models.Kardex.observacion.ilike(TEXTO_REPOSICION)),
+        )
+    )
+    if desde:
+        consulta = consulta.filter(momento >= instante_utc(desde, "fecha_inicio") - desfase)
+    if hasta:
+        fin = instante_utc(hasta, "fecha_fin") + timedelta(days=1)
+        consulta = consulta.filter(momento < fin - desfase)
+    consulta = _filtrar_por_lista(consulta, models.Medicamento.id, medicamento_id)
+
+    consumos = {}
+    for movimiento, inspeccion, medicamento in consulta.order_by(models.Kardex.fecha).all():
+        clave = (movimiento.inspeccion_id or movimiento.id, medicamento.id)
+        consumo = consumos.setdefault(clave, {
+            "medicamento": medicamento,
+            "inspeccion": inspeccion,
+            "fecha": (inspeccion and inspeccion.fecha) or movimiento.fecha,
+            "texto": movimiento.observacion or "",
+            "cantidad": 0,
+        })
+        signo = -1 if movimiento.tipo_movimiento == "INGRESO" else 1
+        consumo["cantidad"] += signo * (movimiento.cantidad or 0)
+    # Lo repuesto y devuelto por completo (inspeccion anulada) no es consumo.
+    return [c for c in consumos.values() if c["cantidad"] > 0 and c["fecha"]]
+
+
+def _identificador_de_botiquines(db):
+    """Devuelve la funcion que dice a que botiquin fue un consumo: el de su
+    inspeccion o, en una salida suelta, el codigo escrito en el movimiento."""
+    botiquines = db.query(models.Botiquin).all()
+    por_id = {b.id: b for b in botiquines}
+    # Los vigentes al final para que ganen: dar de baja un botiquin y volver a
+    # crearlo deja dos filas con el mismo codigo.
+    por_codigo = {
+        b.codigo.strip().upper(): b
+        for b in sorted(botiquines, key=lambda b: not b.is_deleted) if b.codigo
+    }
+
+    def identificar(consumo):
+        """(botiquin o None, nombre con el que sale en el reporte)."""
+        hallado = BOTIQUIN_EN_TEXTO.search(consumo["texto"])
+        escrito = hallado.group(1).strip() if hallado else ""
+        if consumo["inspeccion"]:
+            botiquin = por_id.get(consumo["inspeccion"].botiquin_id)
+        else:
+            botiquin = por_codigo.get(escrito.upper()) or por_id.get(escrito)
+        if botiquin:
+            return botiquin, botiquin.codigo or botiquin.area or "Sin código"
+        return None, escrito or "Sin identificar"
+
+    return identificar
+
+
+def _botiquines_filtrados(db, empresa_id, botiquin_id, area, ubicacion, tipo_equipo, equipo, estado):
+    """Ids de los botiquines que cumplen los filtros; None si no se filtra por
+    botiquin, para no perder consumos cuyo botiquin no se pudo identificar."""
+    if not any((empresa_id, botiquin_id, area, ubicacion, tipo_equipo, equipo, estado)):
+        return None
+    consulta = db.query(models.Botiquin.id)
+    if empresa_id:
+        consulta = consulta.filter(models.Botiquin.empresa_id == empresa_id)
+    if botiquin_id:
+        consulta = consulta.filter(models.Botiquin.id == botiquin_id)
+    consulta = _filtrar_por_lista(consulta, models.Botiquin.area, area, comparacion="parcial")
+    consulta = _filtrar_por_lista(consulta, models.Botiquin.ubicacion, ubicacion)
+    consulta = _filtrar_tipo_equipo(consulta, db, tipo_equipo)
+    consulta = _filtrar_por_lista(consulta, models.Botiquin.equipo, equipo)
+    if estado:
+        consulta = consulta.filter(models.Botiquin.estado == estado)
+    return {identificador for (identificador,) in consulta.all()}
+
+
 @router.get("/reportes/consumo-insumos-botiquin", tags=["reportes"], dependencies=[Permiso("inspecciones", "ver")])
 def consumo_insumos_botiquin(
     db: SesionDB,
@@ -525,41 +632,25 @@ def consumo_insumos_botiquin(
     equipo: Optional[str] = None,
     estado: Optional[str] = None,
     medicamento_id: Optional[str] = None,
+    desfase_utc: int = Query(0, ge=-840, le=840),
 ):
-    """Consumo de insumos registrado en inspecciones de botiquin, con su costo.
+    """Insumos que salieron del almacen para reponer botiquines, con su costo.
 
     `medicamento_id` acepta varios ids separados por coma y deja solo esos
-    productos en el reporte."""
-    consulta = (
-        db.query(models.BotiquinInspeccionInsumo, models.BotiquinInspeccion, models.Medicamento)
-        .join(models.BotiquinInspeccion,
-              models.BotiquinInspeccion.id == models.BotiquinInspeccionInsumo.inspeccion_id)
-        .join(models.Botiquin, models.Botiquin.id == models.BotiquinInspeccion.botiquin_id)
-        .join(models.Medicamento,
-              models.Medicamento.id == models.BotiquinInspeccionInsumo.medicamento_id)
-        .filter(
-            models.BotiquinInspeccion.is_deleted == False,  # noqa: E712
-            models.Botiquin.is_deleted == False,  # noqa: E712
-        )
-    )
-    consulta = _filtrar_por_fecha(consulta, models.BotiquinInspeccion.fecha, fecha_inicio, fecha_fin)
-    if empresa_id:
-        consulta = consulta.filter(models.Botiquin.empresa_id == empresa_id)
-    if botiquin_id:
-        consulta = consulta.filter(models.Botiquin.id == botiquin_id)
-    consulta = _filtrar_por_lista(consulta, models.Botiquin.area, area, comparacion="parcial")
-    consulta = _filtrar_por_lista(consulta, models.Botiquin.ubicacion, ubicacion)
-    consulta = _filtrar_tipo_equipo(consulta, db, tipo_equipo)
-    consulta = _filtrar_por_lista(consulta, models.Botiquin.equipo, equipo)
-    consulta = _filtrar_por_lista(consulta, models.Medicamento.id, medicamento_id)
-    if estado:
-        consulta = consulta.filter(models.Botiquin.estado == estado)
+    productos. `desfase_utc` son los minutos de la zona del navegador respecto
+    de UTC (Peru: -300): los dias del reporte y de los filtros son locales."""
+    desfase = timedelta(minutes=desfase_utc)
+    permitidos = _botiquines_filtrados(
+        db, empresa_id, botiquin_id, area, ubicacion, tipo_equipo, equipo, estado)
+    identificar = _identificador_de_botiquines(db)
 
     por_insumo, fechas = {}, set()
-    for item, inspeccion, medicamento in consulta.all():
-        if not inspeccion.fecha:
+    for consumo in _consumos_de_botiquin(db, medicamento_id, fecha_inicio, fecha_fin, desfase):
+        botiquin, nombre_botiquin = identificar(consumo)
+        if permitidos is not None and (not botiquin or botiquin.id not in permitidos):
             continue
-        fecha = inspeccion.fecha.strftime("%Y-%m-%d")
+        medicamento, cantidad = consumo["medicamento"], consumo["cantidad"]
+        fecha = (consumo["fecha"] + desfase).strftime("%Y-%m-%d")
         fechas.add(fecha)
         acumulado = por_insumo.setdefault(medicamento.id, {
             "id": medicamento.id,
@@ -569,11 +660,12 @@ def consumo_insumos_botiquin(
             "tipo": medicamento.tipo or "",
             "precio_und": float(medicamento.costo_unitario or 0),
             "consumos": defaultdict(int),
+            "botiquines": defaultdict(Counter),
             "sub_total_cantidad": 0,
             "total_soles": 0.0,
         })
-        cantidad = item.cantidad or 0
         acumulado["consumos"][fecha] += cantidad
+        acumulado["botiquines"][fecha][nombre_botiquin] += cantidad
         acumulado["sub_total_cantidad"] += cantidad
 
     lista, total_general = [], 0.0
@@ -581,6 +673,10 @@ def consumo_insumos_botiquin(
         acumulado["total_soles"] = round(acumulado["sub_total_cantidad"] * acumulado["precio_und"], 2)
         total_general += acumulado["total_soles"]
         acumulado["consumos"] = dict(acumulado["consumos"])
+        acumulado["botiquines"] = {
+            fecha: [{"botiquin": nombre, "cantidad": n} for nombre, n in sorted(por_botiquin.items())]
+            for fecha, por_botiquin in acumulado["botiquines"].items()
+        }
         lista.append(acumulado)
     lista.sort(key=lambda i: i["total_soles"], reverse=True)
 
