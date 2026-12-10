@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Select from 'react-select';
 import * as XLSX from 'xlsx';
 import {
@@ -19,8 +18,8 @@ import { CampoBusqueda, FiltroFechas, PanelFiltros, Paginacion, paginar } from '
 import { FechaCelda, FilaVacia, fechaSimple } from '../components/Celdas';
 import FiltrosAvanzadosBotiquin from '../components/FiltrosAvanzadosBotiquin';
 import {
-  UBICACIONES, selectStyles, selectPortalProps, labelMedicamento, resumenVehiculo, sortBotiquinesByCodigoDesc,
-  listarNombresTipoEquipo, inspeccionadoEsteMes,
+  UBICACIONES, selectStyles, selectPortalProps, labelMedicamento, sortBotiquinesByCodigoDesc,
+  listarNombresTipoEquipo,
 } from './botiquinShared';
 import { assetUrl, etiquetaBotiquinCorta, imprimirInspeccion, imprimirReporteGeneral, listarImagenes } from './inspeccionImpresion';
 
@@ -42,10 +41,6 @@ const normalizarEstado = (estado) => {
 const esNoConforme = (estado) => normalizarEstado(estado) !== 'CONFORME';
 
 const FILTROS_BOTIQUIN = { search: '', tipo_equipo: '', area: '', ubicacion: '', empresa_id: '', equipo: '', estado: '', botiquin_id: '' };
-const CAMPOS_FECHA_BOT = [
-  { valor: 'ultima_inspeccion', etiqueta: 'Última inspección' },
-  { valor: 'fecha_creacion', etiqueta: 'Fecha de creación' },
-];
 
 const etiquetaBotiquin = (b) => (
   `${b.codigo ? `${b.codigo} · ` : ''}${b.tipo_botiquin?.nombre || b.tipo_equipo}${b.vehiculo ? ` · ${b.vehiculo}` : ''}${b.ubicacion ? ` · ${b.ubicacion}` : ''}`
@@ -94,8 +89,6 @@ const formVacio = (botiquinId = '') => ({
 
 const InspeccionBotiquin = () => {
   const permisos = usePermisos('inspecciones');
-  const [searchParams, setSearchParams] = useSearchParams();
-  const autoAbierto = useRef(false);
   const [tab, setTab] = useState('mensual');
 
   const [empresas, setEmpresas] = useState([]);
@@ -110,13 +103,6 @@ const InspeccionBotiquin = () => {
   const [datosMes, setDatosMes] = useState(null);
   const [resumenMesActual, setResumenMesActual] = useState(null);
   const [pageMes, setPageMes] = useState(0);
-
-  // Botiquines
-  const [botiquines, setBotiquines] = useState([]);
-  const [botFiltros, setBotFiltros] = useState(FILTROS_BOTIQUIN);
-  const [botRango, setBotRango] = useState(RANGO_VACIO);
-  const [botCampoFecha, setBotCampoFecha] = useState('ultima_inspeccion');
-  const [pageBot, setPageBot] = useState(0);
 
   // Historial
   const [inspecciones, setInspecciones] = useState([]);
@@ -163,15 +149,6 @@ const InspeccionBotiquin = () => {
     consultarMes(mesActual()).then(setResumenMesActual).catch(() => setResumenMesActual(null));
   }, [consultarMes]);
 
-  const cargarBotiquines = useCallback(() => {
-    const params = new URLSearchParams();
-    Object.entries(botFiltros).forEach(([k, v]) => { if (v) params.append(k, v); });
-    const q = params.toString();
-    apiJson(`/botiquines/${q ? `?${q}` : ''}`)
-      .then(d => setBotiquines(sortBotiquinesByCodigoDesc(d || [])))
-      .catch(() => setBotiquines([]));
-  }, [botFiltros]);
-
   const cargarHistorial = useCallback(() => {
     setCargandoHistorial(true);
     const params = new URLSearchParams();
@@ -185,14 +162,12 @@ const InspeccionBotiquin = () => {
 
   useEffect(() => { cargarCatalogos(); cargarResumenActual(); }, [cargarCatalogos, cargarResumenActual]);
   useEffect(() => { if (tab === 'mensual') cargarMes(); }, [tab, cargarMes]);
-  useEffect(() => { if (tab === 'botiquines') cargarBotiquines(); }, [tab, cargarBotiquines]);
   useEffect(() => { if (tab === 'historial') cargarHistorial(); }, [tab, cargarHistorial]);
 
   const recargarTodo = () => {
     cargarCatalogos();
     cargarResumenActual();
     if (tab === 'mensual') cargarMes();
-    if (tab === 'botiquines') cargarBotiquines();
     cargarHistorial();
     avisarInspecciones();
   };
@@ -233,13 +208,6 @@ const InspeccionBotiquin = () => {
   }, [datosMes, filtroMes]);
   const paginaMes = paginar(itemsMes, pageMes);
   const masDe60 = (datosMes?.items || []).filter(i => i.estado === 'PENDIENTE' && i.dias_sin_inspeccion != null && i.dias_sin_inspeccion > 60).length;
-
-  // --- Botiquines -------------------------------------------------------------
-  const botiquinesFiltrados = useMemo(
-    () => botiquines.filter(b => enRango(b[botCampoFecha], botRango)),
-    [botiquines, botCampoFecha, botRango]
-  );
-  const paginaBot = paginar(botiquinesFiltrados, pageBot);
 
   // --- Historial ------------------------------------------------------------
   const historialFiltrado = useMemo(() => inspecciones.filter(i => enRango(i.fecha, histRango)), [inspecciones, histRango]);
@@ -372,28 +340,6 @@ const InspeccionBotiquin = () => {
     });
   };
 
-  // Desde Botiquín → Inspeccionar: /inspeccion?botiquin_id=...
-  useEffect(() => {
-    const bid = searchParams.get('botiquin_id');
-    if (!bid || autoAbierto.current) return;
-    autoAbierto.current = true;
-    if (permisos.crear) abrirNueva(bid);
-    const siguiente = new URLSearchParams(searchParams);
-    siguiente.delete('botiquin_id');
-    setSearchParams(siguiente, { replace: true });
-  }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const ultimaDe = async (botiquinId) => {
-    try {
-      const lista = await apiJson(`/botiquin_inspecciones/?botiquin_id=${encodeURIComponent(botiquinId)}`);
-      if (!lista?.length) { alert('Este botiquín no tiene inspecciones registradas.'); return null; }
-      return lista[0];
-    } catch (err) {
-      alert('No se pudo obtener la inspección: ' + err.message);
-      return null;
-    }
-  };
-
   const eliminar = async (ins) => {
     const repuesto = (ins.insumos || []).reduce((s, i) => s + (i.cantidad_repuesta || 0), 0);
     const aviso = repuesto ? ` Se devolverán al almacén las ${repuesto} unidades repuestas con ella.` : '';
@@ -495,7 +441,6 @@ const InspeccionBotiquin = () => {
   const resumenBanner = resumenMesActual;
   const pestanas = [
     { id: 'mensual', label: 'Control mensual', icon: CalendarClock },
-    { id: 'botiquines', label: 'Botiquines', icon: Package },
     { id: 'historial', label: 'Historial', icon: History },
     { id: 'reporte', label: 'Consumo de insumos', icon: Download },
   ];
@@ -673,106 +618,6 @@ const InspeccionBotiquin = () => {
               </table>
             </div>
             <Paginacion pagina={paginaMes.pagina} totalPaginas={paginaMes.totalPaginas} onCambiar={setPageMes} total={itemsMes.length} unidad="botiquines" />
-          </div>
-        </>
-      )}
-
-      {/* ── Botiquines ──────────────────────────────────────────────────── */}
-      {tab === 'botiquines' && (
-        <>
-          <ResumenLista
-            id="inspeccion-botiquines"
-            titulo="Dashboard de botiquines"
-            items={[
-              { etiqueta: 'Botiquines', valor: formatoNumero(botiquinesFiltrados.length), icono: Package },
-              { etiqueta: 'Al día este mes', valor: formatoNumero(botiquinesFiltrados.filter(inspeccionadoEsteMes).length), icono: CheckCircle2, tono: 'exito' },
-              {
-                etiqueta: 'Pendientes este mes', icono: CalendarClock, tono: 'alerta',
-                valor: formatoNumero(botiquinesFiltrados.filter(b => (b.estado || 'ACTIVO') === 'ACTIVO' && !inspeccionadoEsteMes(b)).length),
-              },
-              { etiqueta: 'Nunca inspeccionados', valor: formatoNumero(botiquinesFiltrados.filter(b => !b.ultima_inspeccion).length), icono: AlertTriangle, tono: 'peligro' },
-            ]}
-          />
-          <FiltrosAvanzadosBotiquin
-            filters={botFiltros}
-            onChange={f => { setBotFiltros(f); setPageBot(0); }}
-            empresaOptions={empresaOptions}
-            tipoEquipoNombres={tipoEquipoNombres}
-            total={`${formatoNumero(botiquinesFiltrados.length)} botiquines`}
-            hayFiltros={Boolean(Object.values(botFiltros).some(Boolean) || hayRango(botRango))}
-            onLimpiar={() => { setBotFiltros(FILTROS_BOTIQUIN); setBotRango(RANGO_VACIO); setPageBot(0); }}
-            onEmpresaChange={(empresa_id) => {
-              const bot = catalogo.find(b => String(b.id) === botFiltros.botiquin_id);
-              const botiquin_id = empresa_id && bot && String(bot.empresa_id || '') !== empresa_id ? '' : botFiltros.botiquin_id;
-              setBotFiltros({ ...botFiltros, empresa_id, botiquin_id });
-            }}
-            extras={(
-              <>
-                <div className="form-group filtro-campo">
-                  <label className="form-label">Botiquín</label>
-                  <Select styles={selectStyles} {...selectPortalProps} options={opcionesBotiquinDe(botFiltros.empresa_id)} isClearable placeholder="Todos..."
-                          value={opcionesBotiquinDe(botFiltros.empresa_id).find(o => o.value === botFiltros.botiquin_id) || null}
-                          onChange={opt => setBotFiltros({ ...botFiltros, botiquin_id: opt ? opt.value : '' })}
-                          noOptionsMessage={() => 'Sin botiquines'} />
-                </div>
-                <FiltroFechas valor={botRango} onChange={r => { setBotRango(r); setPageBot(0); }} campos={CAMPOS_FECHA_BOT} campo={botCampoFecha} onCampoChange={setBotCampoFecha} />
-              </>
-            )}
-          />
-          <div className="glass-panel panel-tabla">
-            <div className="table-container">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Código</th>
-                    <th>Empresa</th>
-                    <th>Vehículo</th>
-                    <th>Ubicación / área</th>
-                    <th>Última inspección</th>
-                    <th className="col-acciones">Acciones</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {paginaBot.filas.length === 0 && <FilaVacia columnas={6} texto="Sin botiquines para los filtros elegidos." />}
-                  {paginaBot.filas.map(b => {
-                    const tiene = Boolean(b.ultima_inspeccion);
-                    const vehiculo = b.vehiculo || resumenVehiculo({ marca: b.marca, modelo: b.modelo, serie: b.serie, placa: b.placa });
-                    const conUltima = async (accion) => { const ins = await ultimaDe(b.id); if (ins) accion(ins); };
-                    return (
-                      <tr key={b.id}>
-                        <td className="col-codigo">{b.codigo || '—'}<span className="celda-secundaria" style={{ fontWeight: 400 }}>{b.tipo_botiquin?.nombre || b.tipo_equipo}</span></td>
-                        <td className="col-texto">{b.empresa?.nombre || <span className="text-muted">—</span>}</td>
-                        <td className="col-texto">{vehiculo || <span className="text-muted">No aplica</span>}</td>
-                        <td>{b.ubicacion || '—'}<span className="celda-secundaria">{b.area || '—'}</span></td>
-                        <td className="col-fecha">
-                          <FechaCelda valor={b.ultima_inspeccion} vacio="Nunca" />
-                          {(b.estado || 'ACTIVO') === 'ACTIVO' && (
-                            <span className={`etiqueta-estado ${inspeccionadoEsteMes(b) ? 'etiqueta-estado--exito' : 'etiqueta-estado--alerta'}`} style={{ marginTop: 4 }}>
-                              {inspeccionadoEsteMes(b) ? 'Al día' : 'Pendiente'}
-                            </span>
-                          )}
-                        </td>
-                        <td className="col-acciones">
-                          <div className="acciones-fila">
-                            {permisos.crear && (
-                              <button type="button" className="action-btn action-btn--primary" title="Nueva inspección" onClick={() => abrirNueva(b.id)}
-                                      style={{ background: 'linear-gradient(135deg, #0ea5e9 0%, #6366f1 100%)', color: '#fff' }}>
-                                <ClipboardCheck size={16} />
-                              </button>
-                            )}
-                            <button type="button" className="action-btn view" disabled={!tiene} title={tiene ? 'Ver última inspección' : 'Sin inspecciones'} onClick={() => conUltima(i => abrirExistente(i, 'view'))}><Eye size={16} /></button>
-                            {permisos.editar && <button type="button" className="action-btn edit" disabled={!tiene} title={tiene ? 'Editar última inspección' : 'Sin inspecciones'} onClick={() => conUltima(i => abrirExistente(i, 'edit'))}><Edit2 size={16} /></button>}
-                            <button type="button" className="action-btn pdf" disabled={!tiene} title={tiene ? 'PDF de la última inspección' : 'Sin inspecciones'} onClick={() => conUltima(imprimirInspeccion)}><FileText size={16} /></button>
-                            {permisos.eliminar && <button type="button" className="action-btn delete" disabled={!tiene} title={tiene ? 'Eliminar última inspección' : 'Sin inspecciones'} onClick={() => conUltima(eliminar)}><Trash2 size={16} /></button>}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <Paginacion pagina={paginaBot.pagina} totalPaginas={paginaBot.totalPaginas} onCambiar={setPageBot} total={botiquinesFiltrados.length} unidad="botiquines" />
           </div>
         </>
       )}

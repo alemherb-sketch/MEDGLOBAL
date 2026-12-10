@@ -1,17 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import Select from 'react-select';
 import {
-  Plus, Trash2, Edit2, X, Package, Layers, Eye, ClipboardCheck, CheckCircle2, XCircle, AlertTriangle,
-  CalendarClock, Ban,
+  Plus, Trash2, Edit2, X, Package, Eye, ClipboardCheck, CheckCircle2, XCircle, AlertTriangle,
+  CalendarClock,
 } from 'lucide-react';
 import { apiFetch, apiJson, mensajeDeError } from '../api';
-import { enRango, hayRango, RANGO_VACIO, fechaLocalTexto, ymdDeFecha, ymdLocalDe, localYmdHoraAIso } from '../fecha';
+import { fechaLocalTexto, ymdDeFecha, ymdLocalDe, localYmdHoraAIso } from '../fecha';
 import { usePermisos } from '../sesion';
 import { EVENTO_INSPECCIONES } from '../components/Layout';
 import FormModal, { camposVacios } from '../components/FormModal';
 import ResumenLista, { contarPor, formatoNumero, TopLista } from '../components/ResumenLista';
-import { CampoBusqueda, FiltroFechas, PanelFiltros, Paginacion, paginar } from '../components/Filtros';
+import { Paginacion, paginar } from '../components/Filtros';
 import { EtiquetaEstado, FechaCelda, FilaVacia } from '../components/Celdas';
 import FiltrosAvanzadosBotiquin from '../components/FiltrosAvanzadosBotiquin';
 import {
@@ -20,10 +19,6 @@ import {
 } from './botiquinShared';
 
 const FILTROS_SERVIDOR = { search: '', tipo_equipo: '', area: '', ubicacion: '', empresa_id: '', equipo: '', estado: '' };
-const CAMPOS_FECHA = [
-  { valor: 'fecha_creacion', etiqueta: 'Fecha de creación' },
-  { valor: 'ultima_inspeccion', etiqueta: 'Última inspección' },
-];
 
 const BOTIQUIN_VACIO = {
   id: null, codigo: '', fecha_creacion: '', tipo_botiquin_id: '', tipo_equipo: '', area: '', empresa_id: '',
@@ -44,10 +39,7 @@ function DetalleCampo({ etiqueta, children, ancho = false }) {
 }
 
 const Botiquin = () => {
-  const navigate = useNavigate();
   const permisos = usePermisos('botiquines');
-  const permisosInspeccion = usePermisos('inspecciones');
-  const [tab, setTab] = useState('botiquines');
   const [botiquines, setBotiquines] = useState([]);
   const [tipos, setTipos] = useState([]);
   const [empresas, setEmpresas] = useState([]);
@@ -55,12 +47,8 @@ const Botiquin = () => {
   const [cargando, setCargando] = useState(true);
 
   const [filtros, setFiltros] = useState(FILTROS_SERVIDOR);
-  const [rango, setRango] = useState(RANGO_VACIO);
-  const [campoFecha, setCampoFecha] = useState('fecha_creacion');
   const [mensual, setMensual] = useState('');
   const [page, setPage] = useState(0);
-
-  const [tipoFiltros, setTipoFiltros] = useState({ search: '', rango: RANGO_VACIO });
 
   const [formBotiquin, setFormBotiquin] = useState(null);
   const [formTipo, setFormTipo] = useState(null);
@@ -68,6 +56,7 @@ const Botiquin = () => {
   const [insumoCantidad, setInsumoCantidad] = useState(1);
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState('');
+  const [errorTipo, setErrorTipo] = useState('');
   const [ver, setVer] = useState(null);
 
   const cargarTipos = useCallback(() => {
@@ -109,10 +98,10 @@ const Botiquin = () => {
     .map(m => ({ value: String(m.id), label: labelMedicamento(m) })), [medicamentos]);
 
   const filtrados = useMemo(() => botiquines.filter(b => {
-    if (mensual === 'pendiente' && ((b.estado || 'ACTIVO') !== 'ACTIVO' || inspeccionadoEsteMes(b))) return false;
-    if (mensual === 'al_dia' && !inspeccionadoEsteMes(b)) return false;
-    return enRango(b[campoFecha], rango);
-  }), [botiquines, mensual, campoFecha, rango]);
+    if (mensual === 'pendiente') return (b.estado || 'ACTIVO') === 'ACTIVO' && !inspeccionadoEsteMes(b);
+    if (mensual === 'al_dia') return inspeccionadoEsteMes(b);
+    return true;
+  }), [botiquines, mensual]);
 
   const resumen = useMemo(() => {
     const activos = filtrados.filter(b => (b.estado || 'ACTIVO') === 'ACTIVO');
@@ -128,31 +117,15 @@ const Botiquin = () => {
     };
   }, [filtrados]);
 
-  const tiposFiltrados = useMemo(() => {
-    const q = tipoFiltros.search.trim().toLowerCase();
-    return tipos.filter(t => (!q || `${t.codigo || ''} ${t.nombre}`.toLowerCase().includes(q)) && enRango(t.created_at, tipoFiltros.rango));
-  }, [tipos, tipoFiltros]);
-
-  const usoPorTipo = useMemo(() => {
-    const conteo = {};
-    botiquines.forEach(b => { if (b.tipo_botiquin_id) conteo[b.tipo_botiquin_id] = (conteo[b.tipo_botiquin_id] || 0) + 1; });
-    return conteo;
-  }, [botiquines]);
-
   const pagina = paginar(filtrados, page);
 
   // --- Tipos ----------------------------------------------------------------
-  const abrirTipo = (t = null) => {
-    setError('');
+  // Se crean desde el formulario del botiquin, con el boton junto a su tipo.
+  const abrirTipo = () => {
+    setErrorTipo('');
     setInsumoSel(null);
     setInsumoCantidad(1);
-    setFormTipo(t ? {
-      id: t.id, codigo: t.codigo || '', nombre: t.nombre || '',
-      insumos: (t.insumos || []).map(i => ({
-        medicamento_id: String(i.medicamento_id), cantidad: i.cantidad || 1,
-        label: i.medicamento ? labelMedicamento(i.medicamento) : String(i.medicamento_id),
-      })),
-    } : { ...emptyTipo, insumos: [] });
+    setFormTipo({ ...emptyTipo, insumos: [] });
   };
 
   const agregarInsumo = () => {
@@ -172,13 +145,13 @@ const Botiquin = () => {
   };
 
   const guardarTipo = async () => {
-    if (!formTipo.nombre.trim()) { setError('Ingrese el nombre del tipo de botiquín.'); return; }
-    if (!formTipo.insumos.length) { setError('Agregue al menos un insumo: es la lista que se revisa en cada inspección.'); return; }
+    if (!formTipo.nombre.trim()) { setErrorTipo('Ingrese el nombre del tipo de botiquín.'); return; }
+    if (!formTipo.insumos.length) { setErrorTipo('Agregue al menos un insumo: es la lista que se revisa en cada inspección.'); return; }
     setGuardando(true);
-    setError('');
+    setErrorTipo('');
     try {
-      const res = await apiFetch(formTipo.id ? `/tipos_botiquin/${formTipo.id}` : '/tipos_botiquin/', {
-        method: formTipo.id ? 'PUT' : 'POST',
+      const res = await apiFetch('/tipos_botiquin/', {
+        method: 'POST',
         body: JSON.stringify({
           codigo: formTipo.codigo.trim() || null,
           nombre: formTipo.nombre.trim(),
@@ -186,21 +159,16 @@ const Botiquin = () => {
         }),
       });
       if (!res.ok) throw new Error(await mensajeDeError(res));
+      const nuevo = await res.json();
+      setTipos(prev => [...prev, nuevo].sort((a, b) => (a.nombre || '').localeCompare(b.nombre || '', 'es')));
+      // El tipo recien creado queda elegido en el botiquin que se esta llenando.
+      setFormBotiquin(prev => prev && { ...prev, tipo_botiquin_id: String(nuevo.id), tipo_equipo: nuevo.nombre });
       setFormTipo(null);
-      cargarTipos();
-      cargarBotiquines();
     } catch (err) {
-      setError(err.message);
+      setErrorTipo(err.message);
     } finally {
       setGuardando(false);
     }
-  };
-
-  const eliminarTipo = async (t) => {
-    if (!window.confirm(`¿Eliminar el tipo de botiquín «${t.nombre}»?`)) return;
-    const res = await apiFetch(`/tipos_botiquin/${t.id}`, { method: 'DELETE' });
-    if (!res.ok) { alert(await mensajeDeError(res)); return; }
-    cargarTipos();
   };
 
   // --- Botiquines -------------------------------------------------------------
@@ -274,8 +242,8 @@ const Botiquin = () => {
     avisarInspecciones();
   };
 
-  const hayFiltros = Boolean(Object.values(filtros).some(Boolean) || hayRango(rango) || mensual);
-  const limpiar = () => { setFiltros(FILTROS_SERVIDOR); setRango(RANGO_VACIO); setMensual(''); setPage(0); };
+  const hayFiltros = Boolean(Object.values(filtros).some(Boolean) || mensual);
+  const limpiar = () => { setFiltros(FILTROS_SERVIDOR); setMensual(''); setPage(0); };
   const conAcciones = true;
 
   return (
@@ -287,219 +255,115 @@ const Botiquin = () => {
         </div>
         <div className="page-header-acciones">
           {permisos.crear && (
-            <>
-              <button type="button" className="btn btn-secondary" onClick={() => abrirTipo()}><Layers size={18} /> Nuevo tipo</button>
-              <button type="button" className="btn btn-primary" onClick={() => abrirBotiquin()}><Plus size={18} /> Nuevo botiquín</button>
-            </>
+            <button type="button" className="btn btn-primary" onClick={() => abrirBotiquin()}><Plus size={18} /> NUEVO</button>
           )}
         </div>
       </div>
 
       <div className="pestanas">
-        {[{ id: 'botiquines', label: 'Botiquines', icon: Package }, { id: 'tipos', label: 'Tipos de botiquín', icon: Layers }].map(t => (
-          <button key={t.id} type="button" className={`btn ${tab === t.id ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setTab(t.id)}>
-            <t.icon size={16} /> {t.label}
-          </button>
-        ))}
+        <button type="button" className="btn btn-primary"><Package size={16} /> Botiquines</button>
       </div>
 
-      {tab === 'botiquines' && (
-        <>
-          <ResumenLista
-            id="botiquines"
-            titulo="Dashboard de botiquines"
-            items={[
-              { etiqueta: 'Botiquines', valor: formatoNumero(resumen.total), icono: Package },
-              { etiqueta: 'Activos', valor: formatoNumero(resumen.activos), icono: CheckCircle2, tono: 'exito' },
-              { etiqueta: 'Inactivos', valor: formatoNumero(resumen.inactivos), icono: XCircle, tono: 'neutro' },
-              {
-                etiqueta: 'Inspeccionados este mes', valor: formatoNumero(resumen.alDia), icono: ClipboardCheck, tono: 'exito',
-                onClick: () => { setMensual('al_dia'); setPage(0); },
-              },
-              {
-                etiqueta: 'Pendientes este mes', valor: formatoNumero(resumen.pendientes), icono: CalendarClock,
-                tono: resumen.pendientes ? 'alerta' : 'exito', detalle: 'Activos sin inspección del mes',
-                onClick: () => { setMensual('pendiente'); setPage(0); },
-              },
-              { etiqueta: 'Nunca inspeccionados', valor: formatoNumero(resumen.nunca), icono: AlertTriangle, tono: resumen.nunca ? 'peligro' : 'exito' },
-            ]}
-          >
-            <TopLista titulo="Botiquines por tipo" datos={resumen.porTipo} />
-            <TopLista titulo="Botiquines por empresa" datos={resumen.porEmpresa} />
-          </ResumenLista>
+      <ResumenLista
+        id="botiquines"
+        titulo="Dashboard de botiquines"
+        items={[
+          { etiqueta: 'Botiquines', valor: formatoNumero(resumen.total), icono: Package },
+          { etiqueta: 'Activos', valor: formatoNumero(resumen.activos), icono: CheckCircle2, tono: 'exito' },
+          { etiqueta: 'Inactivos', valor: formatoNumero(resumen.inactivos), icono: XCircle, tono: 'neutro' },
+          {
+            etiqueta: 'Inspeccionados este mes', valor: formatoNumero(resumen.alDia), icono: ClipboardCheck, tono: 'exito',
+            onClick: () => { setMensual('al_dia'); setPage(0); },
+          },
+          {
+            etiqueta: 'Pendientes este mes', valor: formatoNumero(resumen.pendientes), icono: CalendarClock,
+            tono: resumen.pendientes ? 'alerta' : 'exito', detalle: 'Activos sin inspección del mes',
+            onClick: () => { setMensual('pendiente'); setPage(0); },
+          },
+          { etiqueta: 'Nunca inspeccionados', valor: formatoNumero(resumen.nunca), icono: AlertTriangle, tono: resumen.nunca ? 'peligro' : 'exito' },
+        ]}
+      >
+        <TopLista titulo="Botiquines por tipo" datos={resumen.porTipo} />
+        <TopLista titulo="Botiquines por empresa" datos={resumen.porEmpresa} />
+      </ResumenLista>
 
-          <FiltrosAvanzadosBotiquin
-            filters={filtros}
-            onChange={f => { setFiltros(f); setPage(0); }}
-            empresaOptions={empresaOptions}
-            tipoEquipoNombres={tipoEquipoNombres}
-            total={`${formatoNumero(filtrados.length)} botiquines`}
-            hayFiltros={hayFiltros}
-            onLimpiar={limpiar}
-            extras={(
-              <>
-                <div className="form-group filtro-campo">
-                  <label className="form-label">Inspección del mes</label>
-                  <select className="form-control" value={mensual} onChange={e => { setMensual(e.target.value); setPage(0); }}>
-                    <option value="">Todos</option>
-                    <option value="pendiente">Pendientes</option>
-                    <option value="al_dia">Al día</option>
-                  </select>
-                </div>
-                <FiltroFechas
-                  valor={rango}
-                  onChange={r => { setRango(r); setPage(0); }}
-                  campos={CAMPOS_FECHA}
-                  campo={campoFecha}
-                  onCampoChange={setCampoFecha}
-                />
-              </>
-            )}
-          />
-
-          <div className="glass-panel panel-tabla">
-            <div className="table-container">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Código</th>
-                    <th>Empresa</th>
-                    <th>Vehículo</th>
-                    <th>Ubicación / área</th>
-                    <th>Estado</th>
-                    <th>Última inspección</th>
-                    {conAcciones && <th className="col-acciones">Acciones</th>}
-                  </tr>
-                </thead>
-                <tbody>
-                  {(cargando || pagina.filas.length === 0) && (
-                    <FilaVacia columnas={7} cargando={cargando} texto="Sin botiquines para los filtros elegidos." />
-                  )}
-                  {pagina.filas.map(b => {
-                    const activo = (b.estado || 'ACTIVO') === 'ACTIVO';
-                    const alDia = inspeccionadoEsteMes(b);
-                    return (
-                      <tr key={b.id}>
-                        <td className="col-codigo">
-                          {b.codigo || '—'}
-                          <span className="celda-secundaria" style={{ fontWeight: 400 }}>{b.tipo_botiquin?.nombre || b.tipo_equipo}</span>
-                        </td>
-                        <td className="col-texto">{b.empresa?.nombre || <span className="text-muted">—</span>}</td>
-                        <td className="col-texto">{etiquetaVehiculo(b) || <span className="text-muted">No aplica</span>}</td>
-                        <td>
-                          {b.ubicacion || '—'}
-                          <span className="celda-secundaria">{b.area || '—'}</span>
-                        </td>
-                        <td><EtiquetaEstado estado={b.estado} /></td>
-                        <td className="col-fecha">
-                          <FechaCelda valor={b.ultima_inspeccion} vacio="Nunca" />
-                          {activo && (
-                            <span className={`etiqueta-estado ${alDia ? 'etiqueta-estado--exito' : 'etiqueta-estado--alerta'}`} style={{ marginTop: 4 }}>
-                              {alDia ? 'Al día' : 'Pendiente'}
-                            </span>
-                          )}
-                        </td>
-                        <td className="col-acciones">
-                          <div className="acciones-fila">
-                            {permisosInspeccion.crear && activo && (
-                              <button
-                                type="button"
-                                className="btn btn-primary btn-sm"
-                                title="Registrar inspección"
-                                onClick={() => navigate(`/inspeccion?botiquin_id=${encodeURIComponent(b.id)}`)}
-                              >
-                                <ClipboardCheck size={14} /> Inspeccionar
-                              </button>
-                            )}
-                            <button type="button" className="action-btn view" title="Ver" onClick={() => setVer(b)}><Eye size={16} /></button>
-                            {permisos.editar && <button type="button" className="action-btn edit" title="Editar" onClick={() => abrirBotiquin(b)}><Edit2 size={16} /></button>}
-                            {permisos.eliminar && <button type="button" className="action-btn delete" title="Eliminar" onClick={() => eliminarBotiquin(b)}><Trash2 size={16} /></button>}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <Paginacion pagina={pagina.pagina} totalPaginas={pagina.totalPaginas} onCambiar={setPage} total={filtrados.length} unidad="botiquines" />
+      <FiltrosAvanzadosBotiquin
+        filters={filtros}
+        onChange={f => { setFiltros(f); setPage(0); }}
+        empresaOptions={empresaOptions}
+        tipoEquipoNombres={tipoEquipoNombres}
+        total={`${formatoNumero(filtrados.length)} botiquines`}
+        hayFiltros={hayFiltros}
+        onLimpiar={limpiar}
+        extras={(
+          <div className="form-group filtro-campo">
+            <label className="form-label">Inspección del mes</label>
+            <select className="form-control" value={mensual} onChange={e => { setMensual(e.target.value); setPage(0); }}>
+              <option value="">Todos</option>
+              <option value="pendiente">Pendientes</option>
+              <option value="al_dia">Al día</option>
+            </select>
           </div>
-        </>
-      )}
+        )}
+      />
 
-      {tab === 'tipos' && (
-        <>
-          <ResumenLista
-            id="tipos-botiquin"
-            titulo="Dashboard de tipos de botiquín"
-            items={[
-              { etiqueta: 'Tipos', valor: formatoNumero(tiposFiltrados.length), icono: Layers },
-              {
-                etiqueta: 'Insumos por tipo (promedio)', icono: Package, tono: 'violeta',
-                valor: tiposFiltrados.length
-                  ? (tiposFiltrados.reduce((s, t) => s + (t.insumos || []).length, 0) / tiposFiltrados.length).toFixed(1)
-                  : '0',
-              },
-              {
-                etiqueta: 'Sin insumos', icono: Ban, valor: formatoNumero(tiposFiltrados.filter(t => !(t.insumos || []).length).length),
-                tono: tiposFiltrados.some(t => !(t.insumos || []).length) ? 'alerta' : 'exito',
-              },
-              {
-                etiqueta: 'Sin uso', icono: XCircle, tono: 'neutro', detalle: 'Ningún botiquín los usa',
-                valor: formatoNumero(tiposFiltrados.filter(t => !usoPorTipo[t.id]).length),
-              },
-            ]}
-          />
-          <PanelFiltros
-            total={`${tiposFiltrados.length} tipos`}
-            hayFiltros={Boolean(tipoFiltros.search || hayRango(tipoFiltros.rango))}
-            onLimpiar={() => setTipoFiltros({ search: '', rango: RANGO_VACIO })}
-          >
-            <CampoBusqueda valor={tipoFiltros.search} placeholder="Código o nombre..." onChange={search => setTipoFiltros({ ...tipoFiltros, search })} />
-            <FiltroFechas etiqueta="Fecha de registro" valor={tipoFiltros.rango} onChange={r => setTipoFiltros({ ...tipoFiltros, rango: r })} />
-          </PanelFiltros>
-          <div className="glass-panel panel-tabla">
-            <div className="table-container">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Código</th>
-                    <th>Nombre</th>
-                    <th>Insumos</th>
-                    <th className="col-num">Botiquines</th>
-                    <th>Registro</th>
-                    {(permisos.editar || permisos.eliminar) && <th className="col-acciones">Acciones</th>}
-                  </tr>
-                </thead>
-                <tbody>
-                  {tiposFiltrados.length === 0 && <FilaVacia columnas={6} texto="Sin tipos de botiquín. Cree uno para usarlo al registrar botiquines." />}
-                  {tiposFiltrados.map(t => (
-                    <tr key={t.id}>
-                      <td className="col-codigo">{t.codigo || '—'}</td>
-                      <td className="col-texto">{t.nombre}</td>
-                      <td className="col-texto-largo">
-                        {(t.insumos || []).length
-                          ? <div className="chips">{t.insumos.map(i => <span key={i.id || i.medicamento_id} className="chip">{i.medicamento?.nombre || i.medicamento_id} ×{i.cantidad}</span>)}</div>
-                          : <span className="text-muted">Sin insumos</span>}
-                      </td>
-                      <td className="col-num">{usoPorTipo[t.id] || 0}</td>
-                      <td className="col-fecha"><FechaCelda valor={t.created_at} sinHora /></td>
-                      {(permisos.editar || permisos.eliminar) && (
-                        <td className="col-acciones">
-                          <div className="acciones-fila">
-                            {permisos.editar && <button type="button" className="action-btn edit" title="Editar" onClick={() => abrirTipo(t)}><Edit2 size={16} /></button>}
-                            {permisos.eliminar && <button type="button" className="action-btn delete" title="Eliminar" onClick={() => eliminarTipo(t)}><Trash2 size={16} /></button>}
-                          </div>
-                        </td>
+      <div className="glass-panel panel-tabla">
+        <div className="table-container">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Código</th>
+                <th>Empresa</th>
+                <th>Vehículo</th>
+                <th>Ubicación / área</th>
+                <th>Estado</th>
+                <th>Última inspección</th>
+                {conAcciones && <th className="col-acciones">Acciones</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {(cargando || pagina.filas.length === 0) && (
+                <FilaVacia columnas={7} cargando={cargando} texto="Sin botiquines para los filtros elegidos." />
+              )}
+              {pagina.filas.map(b => {
+                const activo = (b.estado || 'ACTIVO') === 'ACTIVO';
+                const alDia = inspeccionadoEsteMes(b);
+                return (
+                  <tr key={b.id}>
+                    <td className="col-codigo">
+                      {b.codigo || '—'}
+                      <span className="celda-secundaria" style={{ fontWeight: 400 }}>{b.tipo_botiquin?.nombre || b.tipo_equipo}</span>
+                    </td>
+                    <td className="col-texto">{b.empresa?.nombre || <span className="text-muted">—</span>}</td>
+                    <td className="col-texto">{etiquetaVehiculo(b) || <span className="text-muted">No aplica</span>}</td>
+                    <td>
+                      {b.ubicacion || '—'}
+                      <span className="celda-secundaria">{b.area || '—'}</span>
+                    </td>
+                    <td><EtiquetaEstado estado={b.estado} /></td>
+                    <td className="col-fecha">
+                      <FechaCelda valor={b.ultima_inspeccion} vacio="Nunca" />
+                      {activo && (
+                        <span className={`etiqueta-estado ${alDia ? 'etiqueta-estado--exito' : 'etiqueta-estado--alerta'}`} style={{ marginTop: 4 }}>
+                          {alDia ? 'Al día' : 'Pendiente'}
+                        </span>
                       )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </>
-      )}
+                    </td>
+                    <td className="col-acciones">
+                      <div className="acciones-fila">
+                        <button type="button" className="action-btn view" title="Ver" onClick={() => setVer(b)}><Eye size={16} /></button>
+                        {permisos.editar && <button type="button" className="action-btn edit" title="Editar" onClick={() => abrirBotiquin(b)}><Edit2 size={16} /></button>}
+                        {permisos.eliminar && <button type="button" className="action-btn delete" title="Eliminar" onClick={() => eliminarBotiquin(b)}><Trash2 size={16} /></button>}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <Paginacion pagina={pagina.pagina} totalPaginas={pagina.totalPaginas} onCambiar={setPage} total={filtrados.length} unidad="botiquines" />
+      </div>
 
       {ver && (
         <div className="modal-overlay" onClick={() => setVer(null)}>
@@ -559,14 +423,121 @@ const Botiquin = () => {
         </div>
       )}
 
+      {formBotiquin && (
+        <FormModal
+          titulo={formBotiquin.id ? 'Editar botiquín' : 'Nuevo botiquín'}
+          onCerrar={() => !guardando && !formTipo && setFormBotiquin(null)}
+          onSubmit={guardarBotiquin}
+          guardando={guardando}
+          error={error}
+          ancho={720}
+        >
+          <div className="form-grid">
+            <div className="form-group">
+              <label className="form-label">Código</label>
+              <input className="form-control" maxLength={50} value={formBotiquin.codigo} placeholder="Automático (BOT-0001)"
+                     onChange={e => setFormBotiquin({ ...formBotiquin, codigo: e.target.value })} />
+              <span className="form-ayuda">Si lo deja vacío se asigna el siguiente correlativo.</span>
+            </div>
+            <div className="form-group">
+              <label className="form-label">Fecha de creación</label>
+              <input required type="date" max={ymdDeFecha(new Date())} className="form-control" value={formBotiquin.fecha_creacion}
+                     onChange={e => setFormBotiquin({ ...formBotiquin, fecha_creacion: e.target.value })} />
+            </div>
+            <div className="form-group span-todo">
+              <label className="form-label">Empresa</label>
+              <Select styles={selectStyles} {...selectPortalProps} required options={empresaOptions} isClearable
+                      placeholder="Buscar y seleccionar empresa..."
+                      value={empresaOptions.find(o => o.value === formBotiquin.empresa_id) || null}
+                      onChange={opt => setFormBotiquin({ ...formBotiquin, empresa_id: opt ? opt.value : '' })}
+                      noOptionsMessage={() => 'Sin resultados'} />
+            </div>
+            <div className="form-group span-todo">
+              <label className="form-label">Tipo de botiquín</label>
+              <div style={{ display: 'flex', gap: 10, alignItems: 'stretch' }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <Select styles={selectStyles} {...selectPortalProps} required options={tipoOptions}
+                          placeholder="Buscar tipo de botiquín..."
+                          value={tipoOptions.find(o => o.value === formBotiquin.tipo_botiquin_id) || null}
+                          onChange={opt => {
+                            const tipo = tipos.find(t => String(t.id) === (opt ? opt.value : ''));
+                            setFormBotiquin({
+                              ...formBotiquin,
+                              tipo_botiquin_id: opt ? opt.value : '',
+                              tipo_equipo: tipo?.nombre || formBotiquin.tipo_equipo,
+                            });
+                          }}
+                          noOptionsMessage={() => (permisos.crear ? 'Sin tipos. Créelo con el botón Nuevo' : 'Sin tipos')} />
+                </div>
+                {permisos.crear && (
+                  <button type="button" className="btn btn-secondary btn-sm" title="Nuevo tipo de botiquín" onClick={abrirTipo}>
+                    <Plus size={16} /> Nuevo
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="form-group">
+              <label className="form-label">Tipo de equipo de emergencia</label>
+              <select required className="form-control" value={formBotiquin.tipo_equipo}
+                      onChange={e => setFormBotiquin({ ...formBotiquin, tipo_equipo: e.target.value })}>
+                <option value="">Seleccione...</option>
+                {listarNombresTipoEquipo({ tipos, extras: formBotiquin.id ? [formBotiquin.tipo_equipo] : [] }).map(o => <option key={o} value={o}>{o}</option>)}
+              </select>
+            </div>
+            <div className="form-group">
+              <label className="form-label">Equipo</label>
+              <select required className="form-control" value={formBotiquin.equipo}
+                      onChange={e => setFormBotiquin({ ...formBotiquin, equipo: e.target.value })}>
+                {EQUIPOS.map(o => <option key={o} value={o}>{o}</option>)}
+              </select>
+            </div>
+            <div className="form-group">
+              <label className="form-label">Ubicación</label>
+              <select required className="form-control" value={formBotiquin.ubicacion}
+                      onChange={e => setFormBotiquin({ ...formBotiquin, ubicacion: e.target.value })}>
+                <option value="">Seleccione...</option>
+                {UBICACIONES.map(o => <option key={o} value={o}>{o}</option>)}
+                {formBotiquin.ubicacion && !UBICACIONES.includes(formBotiquin.ubicacion) && <option value={formBotiquin.ubicacion}>{formBotiquin.ubicacion}</option>}
+              </select>
+            </div>
+            <div className="form-group">
+              <label className="form-label">Área</label>
+              <input required maxLength={150} className="form-control" value={formBotiquin.area} placeholder="Digite el área"
+                     onChange={e => setFormBotiquin({ ...formBotiquin, area: e.target.value })} />
+            </div>
+            <div className="form-group span-todo">
+              <label className="form-label">Vehículo</label>
+              <input required={!formBotiquin.sinVehiculo} disabled={formBotiquin.sinVehiculo} maxLength={200} className="form-control"
+                     value={formBotiquin.sinVehiculo ? '' : formBotiquin.vehiculo}
+                     placeholder={formBotiquin.sinVehiculo ? 'No aplica: botiquín fijo de área' : 'Ej. Toyota Hilux · Serie … · Placa …'}
+                     onChange={e => setFormBotiquin({ ...formBotiquin, vehiculo: e.target.value })} />
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginTop: 8, fontSize: '0.86rem', color: 'var(--text-muted)', cursor: 'pointer' }}>
+                <input type="checkbox" checked={formBotiquin.sinVehiculo}
+                       onChange={e => setFormBotiquin({ ...formBotiquin, sinVehiculo: e.target.checked })} />
+                No está en un vehículo (botiquín fijo)
+              </label>
+            </div>
+            <div className="form-group">
+              <label className="form-label">Estado</label>
+              <select required className="form-control" value={formBotiquin.estado}
+                      onChange={e => setFormBotiquin({ ...formBotiquin, estado: e.target.value })}>
+                <option value="ACTIVO">Activo</option>
+                <option value="INACTIVO">Inactivo</option>
+              </select>
+              <span className="form-ayuda">Solo los activos deben inspeccionarse cada mes.</span>
+            </div>
+          </div>
+        </FormModal>
+      )}
+
       {formTipo && (
         <FormModal
-          titulo={formTipo.id ? 'Editar tipo de botiquín' : 'Nuevo tipo de botiquín'}
+          titulo="Nuevo tipo de botiquín"
           subtitulo="La lista de insumos es la que se revisa en cada inspección de los botiquines de este tipo."
           onCerrar={() => !guardando && setFormTipo(null)}
           onSubmit={guardarTipo}
           guardando={guardando}
-          error={error}
+          error={errorTipo}
           ancho={700}
         >
           <div className="form-grid">
@@ -623,104 +594,6 @@ const Botiquin = () => {
             ) : (
               <p className="form-ayuda" style={{ marginTop: 10 }}>Añada los medicamentos e insumos que componen este tipo.</p>
             )}
-          </div>
-        </FormModal>
-      )}
-
-      {formBotiquin && (
-        <FormModal
-          titulo={formBotiquin.id ? 'Editar botiquín' : 'Nuevo botiquín'}
-          onCerrar={() => !guardando && setFormBotiquin(null)}
-          onSubmit={guardarBotiquin}
-          guardando={guardando}
-          error={error}
-          ancho={720}
-        >
-          <div className="form-grid">
-            <div className="form-group">
-              <label className="form-label">Código</label>
-              <input className="form-control" maxLength={50} value={formBotiquin.codigo} placeholder="Automático (BOT-0001)"
-                     onChange={e => setFormBotiquin({ ...formBotiquin, codigo: e.target.value })} />
-              <span className="form-ayuda">Si lo deja vacío se asigna el siguiente correlativo.</span>
-            </div>
-            <div className="form-group">
-              <label className="form-label">Fecha de creación</label>
-              <input required type="date" max={ymdDeFecha(new Date())} className="form-control" value={formBotiquin.fecha_creacion}
-                     onChange={e => setFormBotiquin({ ...formBotiquin, fecha_creacion: e.target.value })} />
-            </div>
-            <div className="form-group span-todo">
-              <label className="form-label">Empresa</label>
-              <Select styles={selectStyles} {...selectPortalProps} required options={empresaOptions} isClearable
-                      placeholder="Buscar y seleccionar empresa..."
-                      value={empresaOptions.find(o => o.value === formBotiquin.empresa_id) || null}
-                      onChange={opt => setFormBotiquin({ ...formBotiquin, empresa_id: opt ? opt.value : '' })}
-                      noOptionsMessage={() => 'Sin resultados'} />
-            </div>
-            <div className="form-group span-todo">
-              <label className="form-label">Tipo de botiquín</label>
-              <Select styles={selectStyles} {...selectPortalProps} required options={tipoOptions}
-                      placeholder="Buscar tipo de botiquín..."
-                      value={tipoOptions.find(o => o.value === formBotiquin.tipo_botiquin_id) || null}
-                      onChange={opt => {
-                        const tipo = tipos.find(t => String(t.id) === (opt ? opt.value : ''));
-                        setFormBotiquin({
-                          ...formBotiquin,
-                          tipo_botiquin_id: opt ? opt.value : '',
-                          tipo_equipo: tipo?.nombre || formBotiquin.tipo_equipo,
-                        });
-                      }}
-                      noOptionsMessage={() => 'Sin tipos. Créelo en la pestaña Tipos de botiquín'} />
-            </div>
-            <div className="form-group">
-              <label className="form-label">Tipo de equipo de emergencia</label>
-              <select required className="form-control" value={formBotiquin.tipo_equipo}
-                      onChange={e => setFormBotiquin({ ...formBotiquin, tipo_equipo: e.target.value })}>
-                <option value="">Seleccione...</option>
-                {listarNombresTipoEquipo({ tipos, extras: formBotiquin.id ? [formBotiquin.tipo_equipo] : [] }).map(o => <option key={o} value={o}>{o}</option>)}
-              </select>
-            </div>
-            <div className="form-group">
-              <label className="form-label">Equipo</label>
-              <select required className="form-control" value={formBotiquin.equipo}
-                      onChange={e => setFormBotiquin({ ...formBotiquin, equipo: e.target.value })}>
-                {EQUIPOS.map(o => <option key={o} value={o}>{o}</option>)}
-              </select>
-            </div>
-            <div className="form-group">
-              <label className="form-label">Ubicación</label>
-              <select required className="form-control" value={formBotiquin.ubicacion}
-                      onChange={e => setFormBotiquin({ ...formBotiquin, ubicacion: e.target.value })}>
-                <option value="">Seleccione...</option>
-                {UBICACIONES.map(o => <option key={o} value={o}>{o}</option>)}
-                {formBotiquin.ubicacion && !UBICACIONES.includes(formBotiquin.ubicacion) && <option value={formBotiquin.ubicacion}>{formBotiquin.ubicacion}</option>}
-              </select>
-            </div>
-            <div className="form-group">
-              <label className="form-label">Área</label>
-              <input required maxLength={150} className="form-control" value={formBotiquin.area} placeholder="Digite el área"
-                     onChange={e => setFormBotiquin({ ...formBotiquin, area: e.target.value })} />
-            </div>
-            <div className="form-group span-todo">
-              <label className="form-label">Vehículo</label>
-              <input required={!formBotiquin.sinVehiculo} disabled={formBotiquin.sinVehiculo} maxLength={200} className="form-control"
-                     value={formBotiquin.sinVehiculo ? '' : formBotiquin.vehiculo}
-                     placeholder={formBotiquin.sinVehiculo ? 'No aplica: botiquín fijo de área' : 'Ej. Toyota Hilux · Serie … · Placa …'}
-                     onChange={e => setFormBotiquin({ ...formBotiquin, vehiculo: e.target.value })} />
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginTop: 8, fontSize: '0.86rem', color: 'var(--text-muted)', cursor: 'pointer' }}>
-                <input type="checkbox" checked={formBotiquin.sinVehiculo}
-                       onChange={e => setFormBotiquin({ ...formBotiquin, sinVehiculo: e.target.checked })} />
-                No está en un vehículo (botiquín fijo)
-              </label>
-            </div>
-            <div className="form-group">
-              <label className="form-label">Estado</label>
-              <select required className="form-control" value={formBotiquin.estado}
-                      onChange={e => setFormBotiquin({ ...formBotiquin, estado: e.target.value })}>
-                <option value="ACTIVO">Activo</option>
-                <option value="INACTIVO">Inactivo</option>
-              </select>
-              <span className="form-ayuda">Solo los activos deben inspeccionarse cada mes.</span>
-            </div>
           </div>
         </FormModal>
       )}
