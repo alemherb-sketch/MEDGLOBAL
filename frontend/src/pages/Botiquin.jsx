@@ -134,8 +134,7 @@ const Botiquin = () => {
   const pagina = paginar(filtrados, page);
 
   // --- Tipos ----------------------------------------------------------------
-  // Se administran en la pestaña «Tipos de botiquín» y también se pueden crear
-  // desde el formulario del botiquin, con el boton junto a su tipo.
+  // Se crean, editan y eliminan solo desde la pestaña «Tipos de botiquín».
   const abrirTipo = (t = null) => {
     setErrorTipo('');
     setInsumoSel(null);
@@ -188,8 +187,6 @@ const Botiquin = () => {
       } else {
         const nuevo = await res.json();
         setTipos(prev => [...prev, nuevo].sort((a, b) => (a.nombre || '').localeCompare(b.nombre || '', 'es')));
-        // Si se creo desde el formulario del botiquin, el tipo queda elegido ahi.
-        setFormBotiquin(prev => prev && { ...prev, tipo_botiquin_id: String(nuevo.id), tipo_equipo: nuevo.nombre });
       }
       setFormTipo(null);
     } catch (err) {
@@ -544,7 +541,7 @@ const Botiquin = () => {
       {formBotiquin && (
         <FormModal
           titulo={formBotiquin.id ? 'Editar botiquín' : 'Nuevo botiquín'}
-          onCerrar={() => !guardando && !formTipo && setFormBotiquin(null)}
+          onCerrar={() => !guardando && setFormBotiquin(null)}
           onSubmit={guardarBotiquin}
           guardando={guardando}
           error={error}
@@ -572,27 +569,18 @@ const Botiquin = () => {
             </div>
             <div className="form-group span-todo">
               <label className="form-label">Tipo de botiquín</label>
-              <div style={{ display: 'flex', gap: 10, alignItems: 'stretch' }}>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <Select styles={selectStyles} {...selectPortalProps} required options={tipoOptions}
-                          placeholder="Buscar tipo de botiquín..."
-                          value={tipoOptions.find(o => o.value === formBotiquin.tipo_botiquin_id) || null}
-                          onChange={opt => {
-                            const tipo = tipos.find(t => String(t.id) === (opt ? opt.value : ''));
-                            setFormBotiquin({
-                              ...formBotiquin,
-                              tipo_botiquin_id: opt ? opt.value : '',
-                              tipo_equipo: tipo?.nombre || formBotiquin.tipo_equipo,
-                            });
-                          }}
-                          noOptionsMessage={() => (permisos.crear ? 'Sin tipos. Créelo con el botón Nuevo' : 'Sin tipos')} />
-                </div>
-                {permisos.crear && (
-                  <button type="button" className="btn btn-secondary btn-sm" title="Nuevo tipo de botiquín" onClick={() => abrirTipo()}>
-                    <Plus size={16} /> Nuevo
-                  </button>
-                )}
-              </div>
+              <Select styles={selectStyles} {...selectPortalProps} required options={tipoOptions}
+                      placeholder="Buscar tipo de botiquín..."
+                      value={tipoOptions.find(o => o.value === formBotiquin.tipo_botiquin_id) || null}
+                      onChange={opt => {
+                        const tipo = tipos.find(t => String(t.id) === (opt ? opt.value : ''));
+                        setFormBotiquin({
+                          ...formBotiquin,
+                          tipo_botiquin_id: opt ? opt.value : '',
+                          tipo_equipo: tipo?.nombre || formBotiquin.tipo_equipo,
+                        });
+                      }}
+                      noOptionsMessage={() => (permisos.crear ? 'Sin tipos. Créelo en la pestaña Tipos de botiquín' : 'Sin tipos')} />
             </div>
             <div className="form-group">
               <label className="form-label">Tipo de equipo de emergencia</label>
